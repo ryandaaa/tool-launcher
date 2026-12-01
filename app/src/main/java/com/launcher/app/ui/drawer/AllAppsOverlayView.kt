@@ -129,6 +129,8 @@ class AllAppsOverlayView(
         adapter = DrawerAdapter()
         recyclerView = RecyclerView(context).apply {
             layoutManager = this@AllAppsOverlayView.layoutManager
+            setHasFixedSize(true)
+            setItemViewCacheSize(24)
             adapter = this@AllAppsOverlayView.adapter
             itemAnimator = null
             setHasFixedSize(true)
@@ -256,11 +258,14 @@ class AllAppsOverlayView(
         alphabetIndex.setTextColor(palette.onSurfaceSecondary)
 
         letterPopup.setTextColor(palette.solidSurfaceColor)
-        letterPopup.background = GradientDrawable().apply {
+        val existingBg = (letterPopup.background as? GradientDrawable) ?: GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(palette.onSurfacePrimary)
+            letterPopup.background = this
         }
-        adapter.notifyDataSetChanged()
+        existingBg.setColor(palette.onSurfacePrimary)
+        if (adapter.itemCount > 0) {
+            adapter.notifyItemRangeChanged(0, adapter.itemCount, "theme")
+        }
     }
 
     fun updateData(apps: List<InstalledApp>, vips: Set<String>) {
@@ -289,7 +294,7 @@ class AllAppsOverlayView(
         val filtered = if (q.isEmpty()) {
             visibleApps
         } else {
-            visibleApps.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+            visibleApps.filter { it.labelLower.contains(q) || it.packageLower.contains(q) }
         }
         currentFiltered = filtered
         val letters = filtered.map { it.firstLetter }.distinct().sorted()

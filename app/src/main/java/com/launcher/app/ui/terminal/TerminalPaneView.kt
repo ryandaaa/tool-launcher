@@ -587,7 +587,11 @@ class TerminalPaneView(
         chipsRecycler.translationY = -shift
     }
 
+    private var hasAppliedTheme = false
+
     fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float, newBentoStyle: BentoThemeStyle) {
+        if (hasAppliedTheme && palette == newPalette && fontScale == newFontScale && bentoThemeStyle == newBentoStyle) return
+        hasAppliedTheme = true
         palette = newPalette
         fontScale = newFontScale
         bentoThemeStyle = newBentoStyle
@@ -602,8 +606,8 @@ class TerminalPaneView(
 
         rebuildBentoGrid()
         if (isPaneActive) {
-            resultsAdapter.notifyDataSetChanged()
-            chipsAdapter.notifyDataSetChanged()
+            if (resultsAdapter.itemCount > 0) resultsAdapter.notifyItemRangeChanged(0, resultsAdapter.itemCount, "theme")
+            if (chipsAdapter.itemCount > 0) chipsAdapter.notifyItemRangeChanged(0, chipsAdapter.itemCount, "theme")
         }
     }
 

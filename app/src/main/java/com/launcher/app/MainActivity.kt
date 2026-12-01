@@ -18,13 +18,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import android.view.Choreographer
+import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.snackbar.Snackbar
 import com.launcher.app.data.prefs.BentoTileIds
 import com.launcher.app.data.prefs.LauncherUserPreferences
 import com.launcher.app.data.repository.VipAppDisplay
@@ -54,13 +55,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
 
     private lateinit var container: AppContainer
     private lateinit var fonts: LauncherFonts
     private lateinit var rootHost: FrameLayout
     private lateinit var threePaneContainer: ThreePaneContainer
-    private lateinit var settingsOverlay: SettingsOverlayView
+    private var settingsOverlay: SettingsOverlayView? = null
     private lateinit var sheetHost: CustomSheetHost
 
     private lateinit var notifPane: NotificationHubPaneView
@@ -163,6 +164,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.setBackgroundDrawable(null)
         requestHighestRefreshRate()
 
         container = (application as LauncherApp).container
@@ -273,43 +275,12 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        settingsOverlay = SettingsOverlayView(
-            context = this,
-            fonts = fonts,
-            sheetHost = sheetHost,
-            onSetShowIcons = { show -> lifecycleScope.launch { container.preferences.setShowAppIconsOnHome(show) } },
-            onSetFontScale = { preset -> lifecycleScope.launch { container.preferences.setFontScalePreset(preset) } },
-            onSetBentoTheme = { style -> lifecycleScope.launch { container.preferences.setBentoThemeStyle(style) } },
-            onSetClockAlignment = { align -> lifecycleScope.launch { container.preferences.setHomeClockAlignment(align) } },
-            onSetAutoFocusKeyboard = { enabled -> lifecycleScope.launch { container.preferences.setAutoFocusTerminalKeyboard(enabled) } },
-            onOpenAllApps = { threePaneContainer.openAllAppsImmediate() },
-            onOpenBentoEditor = { openBentoEditorSheet() },
-            onPickAndroidWidget = { launchAndroidWidgetPicker() },
-            onRemoveAndroidWidget = { removeAndroidWidget() },
-            onUnhideApp = { pkg ->
-                lifecycleScope.launch {
-                    container.preferences.unhidePackage(pkg)
-                    showToast("Aplikasi ditampilkan kembali di All Apps")
-                }
-            },
-            onOpenCommands = { openCommandManagerSheet() },
-            onOpenNotificationAccess = { openNotificationAccessSettings(this) },
-            onOpenFilterRules = { openManageRulesSheet() },
-            onExportBackup = { exportBackupLauncher.launch("tool-launcher-backup.json") },
-            onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
-            onOpenHomeSettings = { openHomeSettings(this) },
-            onDismiss = {}
-        ).apply {
-            visibility = View.GONE
-        }
-
         rootHost = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             addView(threePaneContainer)
-            addView(settingsOverlay)
             addView(sheetHost)
         }
         setContentView(rootHost)
@@ -325,7 +296,7 @@ class MainActivity : AppCompatActivity() {
                 homePane.applySystemInsets(sysBars.top, sysBars.bottom)
                 terminalPane.applySystemInsets(sysBars.top, sysBars.bottom)
                 allAppsOverlay.applySystemInsets(sysBars.top, sysBars.bottom)
-                settingsOverlay.applySystemInsets(sysBars.top, sysBars.bottom)
+                settingsOverlay?.applySystemInsets(sysBars.top, sysBars.bottom)
                 threePaneContainer.applyBottomInset(sysBars.bottom)
             }
             sheetHost.applyBottomInset(maxOf(sysBars.bottom, ime.bottom))
@@ -337,14 +308,17 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 when {
                     sheetHost.isSheetOpen -> sheetHost.dismiss()
-                    settingsOverlay.isVisible -> settingsOverlay.closeAnimated()
+                    settingsOverlay?.isVisible == true -> settingsOverlay?.closeAnimated()
                     threePaneContainer.isAllAppsOpen -> threePaneContainer.snapAllAppsClosed()
                     threePaneContainer.currentPage != 1 -> threePaneContainer.smoothScrollToPage(1)
                 }
             }
         })
 
-        observeState()
+        observeCriticalHomeState()
+        Choreographer.getInstance().postFrameCallback {
+            observeSecondaryPanesState()
+        }
     }
 
     override fun onStart() {
@@ -596,7 +570,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun observeState() {
+    private fun observeCriticalHomeState() {
         lifecycleScope.launch {
             combine(
                 container.wallpaperEngine.palette,
@@ -615,7 +589,7 @@ class MainActivity : AppCompatActivity() {
                 terminalPane.updateBentoUserContent(prefs.quickNote, prefs.lastCalcResult)
                 terminalPane.updateBentoLayoutConfig(prefs.bentoOrder, prefs.disabledBentoTiles)
                 allAppsOverlay.applyTheme(palette, scale)
-                settingsOverlay.applyTheme(palette)
+                settingsOverlay?.applyTheme(palette)
                 sheetHost.applyTheme(palette)
                 threePaneContainer.applyIndicatorPalette(palette)
                 bindHostedWidgetView(prefs.appWidgetId)
@@ -632,9 +606,7 @@ class MainActivity : AppCompatActivity() {
                     latestVipCount = vips.size
                     val inboxByPkg = notifs.inbox.groupBy { it.packageName }
                     homePane.updateVipAndNotifications(vips, inboxByPkg, showIcons)
-                    withContext(Dispatchers.IO) {
-                        vips.forEach { container.iconCache.loadIcon(it.packageName, it.activityName) }
-                    }
+                    container.iconCache.preloadBatch(vips.map { it.packageName to it.activityName })
                 }
         }
 
@@ -644,6 +616,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    }
+
+    private fun observeSecondaryPanesState() {
         lifecycleScope.launch {
             combine(
                 container.notificationRepository.isConnected,
@@ -760,9 +735,54 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun getOrCreateSettingsOverlay(): SettingsOverlayView {
+        settingsOverlay?.let { return it }
+        val overlay = SettingsOverlayView(
+            context = this,
+            fonts = fonts,
+            sheetHost = sheetHost,
+            onSetShowIcons = { show -> lifecycleScope.launch { container.preferences.setShowAppIconsOnHome(show) } },
+            onSetFontScale = { preset -> lifecycleScope.launch { container.preferences.setFontScalePreset(preset) } },
+            onSetBentoTheme = { style -> lifecycleScope.launch { container.preferences.setBentoThemeStyle(style) } },
+            onSetClockAlignment = { align -> lifecycleScope.launch { container.preferences.setHomeClockAlignment(align) } },
+            onSetAutoFocusKeyboard = { enabled -> lifecycleScope.launch { container.preferences.setAutoFocusTerminalKeyboard(enabled) } },
+            onOpenAllApps = { threePaneContainer.openAllAppsImmediate() },
+            onOpenBentoEditor = { openBentoEditorSheet() },
+            onPickAndroidWidget = { launchAndroidWidgetPicker() },
+            onRemoveAndroidWidget = { removeAndroidWidget() },
+            onUnhideApp = { pkg ->
+                lifecycleScope.launch {
+                    container.preferences.unhidePackage(pkg)
+                    showToast("Aplikasi ditampilkan kembali di All Apps")
+                }
+            },
+            onOpenCommands = { openCommandManagerSheet() },
+            onOpenNotificationAccess = { openNotificationAccessSettings(this) },
+            onOpenFilterRules = { openManageRulesSheet() },
+            onExportBackup = { exportBackupLauncher.launch("tool-launcher-backup.json") },
+            onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
+            onOpenHomeSettings = { openHomeSettings(this) },
+            onDismiss = {}
+        ).apply {
+            visibility = View.GONE
+        }
+        if (lastSysTop >= 0 && lastSysBottom >= 0) {
+            overlay.applySystemInsets(lastSysTop, lastSysBottom)
+        }
+        overlay.applyTheme(latestPalette)
+        val sheetIdx = rootHost.indexOfChild(sheetHost)
+        if (sheetIdx >= 0) {
+            rootHost.addView(overlay, sheetIdx)
+        } else {
+            rootHost.addView(overlay)
+        }
+        settingsOverlay = overlay
+        return overlay
+    }
+
     private fun openSettingsOverlay() {
         terminalPane.onPaneBecameInactive()
-        settingsOverlay.openAnimated(
+        getOrCreateSettingsOverlay().openAnimated(
             preferences = latestPrefs,
             connected = isNotifConnected,
             vips = latestVipCount,
@@ -771,14 +791,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showToast(message: String) {
-        Snackbar.make(rootHost, message, Snackbar.LENGTH_SHORT).show()
+        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (sheetHost.isSheetOpen) sheetHost.dismiss()
-        if (settingsOverlay.isVisible) settingsOverlay.closeAnimated()
+        if (settingsOverlay?.isVisible == true) settingsOverlay?.closeAnimated()
         if (threePaneContainer.isAllAppsOpen) threePaneContainer.snapAllAppsClosed()
         if (threePaneContainer.currentPage != 1) threePaneContainer.smoothScrollToPage(1)
     }

@@ -23,7 +23,9 @@ data class InstalledApp(
     val packageName: String,
     val activityName: String,
     val label: String,
-    val firstLetter: Char
+    val firstLetter: Char,
+    val labelLower: String = label.lowercase(),
+    val packageLower: String = packageName.lowercase()
 )
 
 data class AppShortcutItem(

@@ -12,8 +12,8 @@ android {
         applicationId = "com.launcher.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.0.0"
+        versionCode = 10
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["showLauncherIcon"] = project.findProperty("showLauncherIcon")?.toString() ?: "true"
@@ -69,17 +69,18 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/*.version"
+            excludes += "DebugProbesKt.bin"
         }
     }
 }
 
 dependencies {
+    // Ultra-lean native Android stack (zero Material / zero AppCompat bloat)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.recyclerview)
-    implementation(libs.google.material)
 
     // Persistence: Room (KSP) + DataStore Preferences (No Hilt/Dagger)
     implementation(libs.androidx.room.runtime)

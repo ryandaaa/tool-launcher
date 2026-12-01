@@ -1,0 +1,32 @@
+# ART Baseline Profile for Tool Launcher v3.1.0
+# Pre-compiles hot UI, gesture, search, and icon rendering paths to ARM64 AOT native code on install.
+HSPLcom/launcher/app/LauncherApp;->**(**)**
+HSPLcom/launcher/app/MainActivity;->**(**)**
+HSPLcom/launcher/app/ui/ThreePaneContainer;->**(**)**
+HSPLcom/launcher/app/ui/home/HomePaneView;->**(**)**
+HSPLcom/launcher/app/ui/drawer/AllAppsOverlayView;->**(**)**
+HSPLcom/launcher/app/ui/terminal/TerminalPaneView;->**(**)**
+HSPLcom/launcher/app/ui/notifications/NotificationHubPaneView;->**(**)**
+HSPLcom/launcher/app/ui/settings/SettingsOverlayView;->**(**)**
+HSPLcom/launcher/app/ui/CustomSheetHost;->**(**)**
+HSPLcom/launcher/app/ui/UiHelpersKt;->**(**)**
+HSPLcom/launcher/app/ui/LauncherFonts;->**(**)**
+HSPLcom/launcher/app/domain/TerminalParser;->**(**)**
+HSPLcom/launcher/app/domain/MathEvaluator;->**(**)**
+HSPLcom/launcher/app/domain/UnitConverter;->**(**)**
+HSPLcom/launcher/app/domain/NotificationFilterEngine;->**(**)**
+HSPLcom/launcher/app/system/IconCache;->**(**)**
+HSPLcom/launcher/app/system/WallpaperEngine;->**(**)**
+HSPLcom/launcher/app/system/AppMonitor;->**(**)**
+HSPLcom/launcher/app/system/LauncherNotificationService;->**(**)**
+Lcom/launcher/app/LauncherApp;
+Lcom/launcher/app/MainActivity;
+Lcom/launcher/app/ui/ThreePaneContainer;
+Lcom/launcher/app/ui/home/HomePaneView;
+Lcom/launcher/app/ui/drawer/AllAppsOverlayView;
+Lcom/launcher/app/ui/terminal/TerminalPaneView;
+Lcom/launcher/app/ui/notifications/NotificationHubPaneView;
+Lcom/launcher/app/ui/settings/SettingsOverlayView;
+Lcom/launcher/app/ui/CustomSheetHost;
+Lcom/launcher/app/domain/TerminalParser;
+Lcom/launcher/app/system/IconCache;

@@ -9,13 +9,16 @@ import android.graphics.drawable.Drawable
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * Zero-IPC-storm Bitmap LruCache for Poco C71.
- * Uses direct PackageManager.getActivityIcon() on a bounded 2-thread IO dispatcher
- * to avoid Binder contention and GC pauses during fast A-Z flinging.
+ * Zero-IPC-storm Bitmap LruCache for Poco C71 (Mali-G57 MP1 1-core GPU).
+ * - Uses direct PackageManager.getActivityIcon() on a bounded 2-thread IO dispatcher.
+ * - Calls Bitmap.prepareToDraw() off the main thread so GPU texture upload finishes before frame 1.
+ * - Supports parallel batch warm-up for VIP and top-used apps.
  */
 class IconCache(context: Context) {
 
@@ -44,16 +47,33 @@ class IconCache(context: Context) {
             cache.get(key)?.let { return@withContext it }
             val drawable = resolveDrawableFast(packageName, activityName) ?: return@withContext null
             val bitmap = drawableToDownscaledBitmap(drawable, targetSizePx)
+            // Pre-upload texture to GPU off the UI thread to eliminate first-frame stutter
+            bitmap.prepareToDraw()
             cache.put(key, bitmap)
             bitmap
         }
     }
 
+    suspend fun preloadBatch(items: List<Pair<String, String>>) {
+        if (items.isEmpty()) return
+        withContext(iconDispatcher) {
+            coroutineScope {
+                for (i in items.indices) {
+                    val (pkg, act) = items[i]
+                    if (cache.get("$pkg/$act") == null) {
+                        launch { loadIcon(pkg, act) }
+                    }
+                }
+            }
+        }
+    }
+
     fun evictPackage(packageName: String) {
+        val prefix = "$packageName/"
         val snapshot = cache.snapshot()
-        snapshot.keys
-            .filter { it.startsWith("$packageName/") }
-            .forEach { cache.remove(it) }
+        for (key in snapshot.keys) {
+            if (key.startsWith(prefix)) cache.remove(key)
+        }
     }
 
     @Suppress("DEPRECATION")

@@ -222,10 +222,20 @@ class HomePaneView(
         )
     }
 
+    private val dateFormatter = SimpleDateFormat("EEEE · d MMM", Locale("id", "ID"))
+    private val vipHolders = ArrayList<VipRowHolder>(8)
+
+    private class VipRowHolder(
+        val row: LinearLayout,
+        val iconView: ImageView,
+        val labelTv: TextView,
+        val countTv: TextView,
+        val previewTv: TextView,
+        var boundIconKey: String = ""
+    )
+
     fun refreshDate() {
-        dateView.text = SimpleDateFormat("EEEE · d MMM", Locale("id", "ID"))
-            .format(Date())
-            .uppercase()
+        dateView.text = dateFormatter.format(Date()).uppercase()
     }
 
     fun applyTheme(palette: AdaptivePalette, fontScale: Float, clockAlignment: HomeClockAlignment) {
@@ -301,74 +311,63 @@ class HomePaneView(
 
         emptyStateBox.isVisible = currentVips.isEmpty()
         vipContainer.isVisible = currentVips.isNotEmpty()
-        vipContainer.removeAllViews()
 
-        currentVips.forEachIndexed { index, vip ->
+        // Ensure pool has enough reusable VipRowHolders (ZERO removeAllViews / ZERO churn!)
+        while (vipHolders.size < currentVips.size) {
+            val holder = createVipRowHolder()
+            vipHolders.add(holder)
+            vipContainer.addView(holder.row)
+        }
+
+        for (index in 0 until vipHolders.size) {
+            val holder = vipHolders[index]
+            if (index >= currentVips.size) {
+                holder.row.isVisible = false
+                continue
+            }
+            holder.row.isVisible = true
+            val vip = currentVips[index]
             val pkgNotifs = currentInboxByPkg[vip.packageName].orEmpty()
             val latest = pkgNotifs.firstOrNull()
 
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = context.dp(48)
-                setPadding(0, context.dp(6), 0, context.dp(6))
-                applySelectableRipple()
-                setOnClickListener { onLaunchApp(vip.packageName, vip.activityName) }
-                setOnLongClickListener {
-                    onVipLongPress(vip, index, currentVips.size)
-                    true
-                }
+            holder.row.setOnClickListener { onLaunchApp(vip.packageName, vip.activityName) }
+            holder.row.setOnLongClickListener {
+                onVipLongPress(vip, index, currentVips.size)
+                true
             }
 
+            holder.iconView.isVisible = currentShowIcons
             if (currentShowIcons) {
-                val iconView = ImageView(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(context.dp(34), context.dp(34)).apply {
-                        marginEnd = context.dp(14)
+                val iconKey = "${vip.packageName}/${vip.activityName}"
+                if (holder.boundIconKey != iconKey || holder.iconView.drawable == null) {
+                    holder.boundIconKey = iconKey
+                    val cached = iconCache.getCached(vip.packageName, vip.activityName)
+                    if (cached != null) {
+                        holder.iconView.setImageBitmap(cached)
+                    } else {
+                        holder.iconView.setImageDrawable(null)
+                        uiScope.launch {
+                            val bmp = iconCache.loadIcon(vip.packageName, vip.activityName)
+                            if (bmp != null && holder.boundIconKey == iconKey) {
+                                holder.iconView.setImageBitmap(bmp)
+                            }
+                        }
                     }
-                    scaleType = ImageView.ScaleType.FIT_CENTER
                 }
-                val cached = iconCache.getCached(vip.packageName, vip.activityName)
-                if (cached != null) {
-                    iconView.setImageBitmap(cached)
-                } else {
-                    uiScope.launch {
-                        val bmp = iconCache.loadIcon(vip.packageName, vip.activityName)
-                        if (bmp != null) iconView.setImageBitmap(bmp)
-                    }
-                }
-                row.addView(iconView)
             }
 
-            val textCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-
-            val titleRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val labelTv = TextView(context).apply {
-                text = vip.label
-                typeface = fonts.semiBold
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f * currentFontScale)
-                setTextColor(currentPalette.onSurfacePrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            titleRow.addView(labelTv)
+            holder.labelTv.text = vip.label
+            holder.labelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f * currentFontScale)
+            holder.labelTv.setTextColor(currentPalette.onSurfacePrimary)
 
             if (pkgNotifs.size > 1) {
-                val countTv = TextView(context).apply {
-                    text = "${pkgNotifs.size}"
-                    typeface = fonts.medium
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * currentFontScale)
-                    setTextColor(currentPalette.onSurfaceSecondary)
-                    setPadding(context.dp(8), 0, 0, 0)
-                }
-                titleRow.addView(countTv)
+                holder.countTv.isVisible = true
+                holder.countTv.text = "${pkgNotifs.size}"
+                holder.countTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * currentFontScale)
+                holder.countTv.setTextColor(currentPalette.onSurfaceSecondary)
+            } else {
+                holder.countTv.isVisible = false
             }
-            textCol.addView(titleRow)
 
             if (latest != null) {
                 val preview = buildString {
@@ -379,21 +378,62 @@ class HomePaneView(
                     append(latest.text)
                 }.ifBlank { latest.title }
 
-                val previewTv = TextView(context).apply {
-                    text = preview
-                    typeface = fonts.regular
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * currentFontScale)
-                    setTextColor(currentPalette.onSurfaceSecondary)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(0, context.dp(1), 0, 0)
-                    setOnClickListener { onOpenNotification(latest) }
-                }
-                textCol.addView(previewTv)
+                holder.previewTv.isVisible = true
+                holder.previewTv.text = preview
+                holder.previewTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * currentFontScale)
+                holder.previewTv.setTextColor(currentPalette.onSurfaceSecondary)
+                holder.previewTv.setOnClickListener { onOpenNotification(latest) }
+            } else {
+                holder.previewTv.isVisible = false
             }
-
-            row.addView(textCol)
-            vipContainer.addView(row)
         }
+    }
+
+    private fun createVipRowHolder(): VipRowHolder {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = context.dp(48)
+            setPadding(0, context.dp(6), 0, context.dp(6))
+            applySelectableRipple()
+        }
+        val iconView = ImageView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(context.dp(34), context.dp(34)).apply {
+                marginEnd = context.dp(14)
+            }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val labelTv = TextView(context).apply {
+            typeface = fonts.semiBold
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val countTv = TextView(context).apply {
+            typeface = fonts.medium
+            setPadding(context.dp(8), 0, 0, 0)
+            isVisible = false
+        }
+        titleRow.addView(labelTv)
+        titleRow.addView(countTv)
+        val previewTv = TextView(context).apply {
+            typeface = fonts.regular
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, context.dp(1), 0, 0)
+            isVisible = false
+        }
+        textCol.addView(titleRow)
+        textCol.addView(previewTv)
+        row.addView(iconView)
+        row.addView(textCol)
+        return VipRowHolder(row, iconView, labelTv, countTv, previewTv)
     }
 }

@@ -337,7 +337,7 @@ class NotificationHubPaneView(
 
         updateTabVisuals()
         if (selectedTab == 2) rebuildActionCenterBento()
-        adapter.notifyDataSetChanged()
+        if (adapter.itemCount > 0) adapter.notifyItemRangeChanged(0, adapter.itemCount, "theme")
     }
 
     fun updateState(connected: Boolean, inbox: List<LauncherNotification>, muted: List<LauncherNotification>) {
@@ -485,7 +485,8 @@ class NotificationHubPaneView(
                 bottomMargin = gap
             }
         }
-        row1.addView(makeActionTile(
+        lateinit var torchTile: LinearLayout
+        torchTile = makeActionTile(
             title = if (torchEnabled) "Senter · AKTIF" else "Senter",
             subtitle = if (torchEnabled) "Ketuk untuk matikan" else "Ketuk untuk nyalakan",
             pastelHex = "#E7BE73",
@@ -494,9 +495,20 @@ class NotificationHubPaneView(
             activeBoost = torchEnabled
         ) {
             toggleTorch()
-            rebuildActionCenterBento()
-        })
-        row1.addView(makeActionTile(
+            (torchTile.getChildAt(0) as? TextView)?.apply {
+                text = if (torchEnabled) "Senter · AKTIF" else "Senter"
+                setTextColor(tileInkPrimary(torchEnabled))
+            }
+            (torchTile.getChildAt(1) as? TextView)?.apply {
+                text = if (torchEnabled) "Ketuk untuk matikan" else "Ketuk untuk nyalakan"
+                setTextColor(tileInkSecondary(torchEnabled))
+            }
+            torchTile.background = styledBentoDrawable("#E7BE73", torchEnabled)
+        }
+        row1.addView(torchTile)
+
+        lateinit var ringerTile: LinearLayout
+        ringerTile = makeActionTile(
             title = ringerLabel,
             subtitle = "Ganti mode suara",
             pastelHex = "#C3A3EA",
@@ -504,8 +516,15 @@ class NotificationHubPaneView(
             endMarginPx = 0
         ) {
             cycleRingerMode()
-            rebuildActionCenterBento()
-        })
+            val curAm = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val nextLabel = when (curAm?.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "Senyap"
+                AudioManager.RINGER_MODE_VIBRATE -> "Getar"
+                else -> "Normal"
+            }
+            (ringerTile.getChildAt(0) as? TextView)?.text = nextLabel
+        }
+        row1.addView(ringerTile)
         actionCenterContainer.addView(row1)
 
         // Row 2: Wi-Fi Panel (1.0f) + Volume Panel (1.35f), height 100dp
@@ -792,26 +811,42 @@ class NotificationHubPaneView(
                 }
                 muteBtn.setOnClickListener { onRequestFilterRule(item) }
 
-                // Populate full notification action buttons (Balas + Tandai Dibaca / Arsipkan / dll.)
-                actionsRow.removeAllViews()
+                // Zero-alloc pooled action buttons (reused across binds, 0 Views created during scroll)
                 replyBox.isVisible = false
                 val hasReply = item.replyAction != null
                 val hasRegular = item.actions.isNotEmpty()
                 actionsRow.isVisible = hasReply || hasRegular
 
-                if (hasReply) {
+                // Ensure slot 0 (replyBtn) + up to 4 regular action slots exist once
+                if (actionsRow.childCount == 0) {
                     val replyBtn = TextView(context).apply {
-                        text = item.replyAction?.actionTitle ?: "Balas"
                         typeface = fonts.semiBold
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                        setTextColor(palette.accentColor)
                         setPadding(0, context.dp(2), context.dp(16), context.dp(2))
-                        setOnClickListener {
-                            replyBox.isVisible = !replyBox.isVisible
-                            if (!replyBox.isVisible) replyInput.hideKeyboard()
-                        }
+                        isVisible = false
                     }
                     actionsRow.addView(replyBtn)
+                    repeat(4) {
+                        val actBtn = TextView(context).apply {
+                            typeface = fonts.medium
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                            setPadding(0, context.dp(2), context.dp(16), context.dp(2))
+                            applySelectableRipple()
+                            isVisible = false
+                        }
+                        actionsRow.addView(actBtn)
+                    }
+                }
+
+                val replyBtn = actionsRow.getChildAt(0) as TextView
+                replyBtn.isVisible = hasReply
+                if (hasReply) {
+                    replyBtn.text = item.replyAction?.actionTitle ?: "Balas"
+                    replyBtn.setTextColor(palette.accentColor)
+                    replyBtn.setOnClickListener {
+                        replyBox.isVisible = !replyBox.isVisible
+                        if (!replyBox.isVisible) replyInput.hideKeyboard()
+                    }
 
                     replyInput.hint = item.replyAction?.remoteInputLabel ?: "Tulis balasan..."
                     replyInput.setTextColor(palette.onSurfacePrimary)
@@ -837,17 +872,17 @@ class NotificationHubPaneView(
                     }
                 }
 
-                item.actions.forEach { action ->
-                    val actionTv = TextView(context).apply {
-                        text = action.title
-                        typeface = fonts.medium
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                        setTextColor(palette.onSurfaceSecondary)
-                        setPadding(0, context.dp(2), context.dp(16), context.dp(2))
-                        applySelectableRipple()
-                        setOnClickListener { onTriggerNotificationAction(action) }
+                for (slot in 0 until 4) {
+                    val actionTv = actionsRow.getChildAt(slot + 1) as TextView
+                    if (slot < item.actions.size) {
+                        val action = item.actions[slot]
+                        actionTv.isVisible = true
+                        actionTv.text = action.title
+                        actionTv.setTextColor(palette.onSurfaceSecondary)
+                        actionTv.setOnClickListener { onTriggerNotificationAction(action) }
+                    } else {
+                        actionTv.isVisible = false
                     }
-                    actionsRow.addView(actionTv)
                 }
             }
         }

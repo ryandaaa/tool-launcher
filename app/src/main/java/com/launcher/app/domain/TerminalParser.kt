@@ -10,7 +10,8 @@ data class TerminalAppItem(
     val packageName: String,
     val activityName: String,
     val label: String,
-    val launchCount: Int = 0
+    val launchCount: Int = 0,
+    val labelLower: String = label.lowercase()
 )
 
 data class TerminalCommand(
@@ -145,9 +146,26 @@ object SystemSettingsCatalog {
     fun match(query: String): List<SystemSettingShortcut> {
         val q = query.trim().lowercase()
         if (q.length < 2) return emptyList()
-        return ALL.filter { item ->
-            item.title.lowercase().contains(q) || item.keywords.any { it.contains(q) || q.contains(it) }
-        }.take(3)
+        val result = ArrayList<SystemSettingShortcut>(3)
+        for (i in 0 until ALL.size) {
+            val item = ALL[i]
+            var hit = item.title.contains(q, ignoreCase = true)
+            if (!hit) {
+                val kws = item.keywords
+                for (k in 0 until kws.size) {
+                    val kw = kws[k]
+                    if (kw.contains(q) || q.contains(kw)) {
+                        hit = true
+                        break
+                    }
+                }
+            }
+            if (hit) {
+                result.add(item)
+                if (result.size == 3) break
+            }
+        }
+        return result
     }
 }
 
@@ -242,40 +260,76 @@ object TerminalParser {
         return URLEncoder.encode(query, StandardCharsets.UTF_8.name()).replace("+", "%20")
     }
 
+    private val rankedComparator = Comparator<Pair<TerminalAppItem, Int>> { a, b ->
+        val scoreCmp = b.second.compareTo(a.second)
+        if (scoreCmp != 0) return@Comparator scoreCmp
+        val launchCmp = b.first.launchCount.compareTo(a.first.launchCount)
+        if (launchCmp != 0) return@Comparator launchCmp
+        a.first.labelLower.compareTo(b.first.labelLower)
+    }
+
+    private val emptyQueryComparator = Comparator<TerminalAppItem> { a, b ->
+        val launchCmp = b.launchCount.compareTo(a.launchCount)
+        if (launchCmp != 0) return@Comparator launchCmp
+        a.labelLower.compareTo(b.labelLower)
+    }
+
     fun rankApps(query: String, apps: List<TerminalAppItem>): List<Pair<TerminalAppItem, Int>> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) {
-            return apps
-                .sortedWith(
-                    compareByDescending<TerminalAppItem> { it.launchCount }
-                        .thenBy { it.label.lowercase() }
-                )
-                .map { it to it.launchCount }
+            val copy = ArrayList<TerminalAppItem>(apps.size)
+            copy.addAll(apps)
+            copy.sortWith(emptyQueryComparator)
+            val out = ArrayList<Pair<TerminalAppItem, Int>>(copy.size)
+            for (i in 0 until copy.size) {
+                val app = copy[i]
+                out.add(app to app.launchCount)
+            }
+            return out
         }
 
-        return apps.mapNotNull { app ->
-            val matchScore = scoreAppMatch(q, app.label.lowercase())
-            if (matchScore <= 0) {
-                null
-            } else {
+        val matches = ArrayList<Pair<TerminalAppItem, Int>>(16)
+        for (i in 0 until apps.size) {
+            val app = apps[i]
+            val matchScore = scoreAppMatch(q, app.labelLower)
+            if (matchScore > 0) {
                 val usageBoost = minOf(app.launchCount * 5, 150)
-                app to (matchScore + usageBoost)
+                matches.add(app to (matchScore + usageBoost))
             }
-        }.sortedWith(
-            compareByDescending<Pair<TerminalAppItem, Int>> { it.second }
-                .thenByDescending { it.first.launchCount }
-                .thenBy { it.first.label.lowercase() }
-        )
+        }
+        matches.sortWith(rankedComparator)
+        return matches
+    }
+
+    private fun isWordSeparator(c: Char): Boolean {
+        return c == ' ' || c == '-' || c == '_' || c == '.'
+    }
+
+    private fun hasWordStartingWith(target: String, query: String): Boolean {
+        val tLen = target.length
+        val qLen = query.length
+        if (qLen > tLen) return false
+        var i = 0
+        while (i <= tLen - qLen) {
+            if (i == 0 || isWordSeparator(target[i - 1])) {
+                if (target.regionMatches(i, query, 0, qLen, ignoreCase = false)) {
+                    return true
+                }
+            }
+            i++
+        }
+        return false
     }
 
     internal fun scoreAppMatch(query: String, target: String): Int {
-        if (query.isEmpty() || target.isEmpty()) return 0
-        if (target == query) return 1000
-        if (target.startsWith(query)) return 800 - (target.length - query.length).coerceAtMost(100)
+        val qLen = query.length
+        val tLen = target.length
+        if (qLen == 0 || tLen == 0) return 0
+        if (tLen == qLen && target == query) return 1000
+        if (target.startsWith(query)) return 800 - (tLen - qLen).coerceAtMost(100)
 
-        val words = target.split(' ', '-', '_', '.')
-        if (words.any { it.startsWith(query) }) {
-            return 650 - (target.length - query.length).coerceAtMost(100)
+        if (hasWordStartingWith(target, query)) {
+            return 650 - (tLen - qLen).coerceAtMost(100)
         }
 
         val subIndex = target.indexOf(query)
@@ -289,12 +343,12 @@ object TerminalParser {
         var wordBoundaryHits = 0
         var firstHit = -1
 
-        for (tIdx in target.indices) {
-            if (qIdx < query.length && target[tIdx] == query[qIdx]) {
+        var tIdx = 0
+        while (tIdx < tLen && qIdx < qLen) {
+            val ch = target[tIdx]
+            if (ch == query[qIdx]) {
                 if (firstHit == -1) firstHit = tIdx
-                val isBoundary = tIdx == 0 ||
-                    target[tIdx - 1] in charArrayOf(' ', '-', '_', '.') ||
-                    (tIdx > 0 && target[tIdx - 1].isLowerCase() && target[tIdx].isUpperCase())
+                val isBoundary = tIdx == 0 || isWordSeparator(target[tIdx - 1])
                 if (isBoundary) wordBoundaryHits++
                 consecutive++
                 if (consecutive > maxConsecutive) maxConsecutive = consecutive
@@ -302,14 +356,15 @@ object TerminalParser {
             } else {
                 consecutive = 0
             }
+            tIdx++
         }
 
-        if (qIdx == query.length) {
+        if (qIdx == qLen) {
             val base = 250
             val boundaryBonus = wordBoundaryHits * 35
             val consecutiveBonus = maxConsecutive * 20
             val positionPenalty = (firstHit.coerceAtLeast(0)) * 4
-            val lengthPenalty = (target.length - query.length).coerceAtMost(60)
+            val lengthPenalty = (tLen - qLen).coerceAtMost(60)
             return (base + boundaryBonus + consecutiveBonus - positionPenalty - lengthPenalty).coerceAtLeast(10)
         }
 
