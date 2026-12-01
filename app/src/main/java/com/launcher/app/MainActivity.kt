@@ -6,13 +6,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
 import com.launcher.app.data.prefs.LauncherUserPreferences
@@ -31,7 +34,7 @@ import com.launcher.app.ui.drawer.AllAppsOverlayView
 import com.launcher.app.ui.home.HomePaneView
 import com.launcher.app.ui.notifications.FilterRuleDialogs
 import com.launcher.app.ui.notifications.NotificationHubPaneView
-import com.launcher.app.ui.settings.SettingsDialog
+import com.launcher.app.ui.settings.SettingsOverlayView
 import com.launcher.app.ui.terminal.CustomCommandDialog
 import com.launcher.app.ui.terminal.TerminalPaneView
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +46,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var container: AppContainer
     private lateinit var fonts: LauncherFonts
+    private lateinit var rootHost: FrameLayout
     private lateinit var threePaneContainer: ThreePaneContainer
+    private lateinit var settingsOverlay: SettingsOverlayView
 
     private lateinit var notifPane: NotificationHubPaneView
     private lateinit var homePane: HomePaneView
@@ -57,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private var latestHiddenApps: List<InstalledApp> = emptyList()
     private var latestVipCount = 0
     private var isNotifConnected = false
+    private var lastSysTop = -1
+    private var lastSysBottom = -1
 
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -125,7 +132,7 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onOpenManageRules = { openManageRulesDialog() },
-            onOpenSettings = { openSettingsSheet() }
+            onOpenSettings = { openSettingsOverlay() }
         )
 
         homePane = HomePaneView(
@@ -163,7 +170,7 @@ class MainActivity : AppCompatActivity() {
                 showToast("Hasil $formatted disalin ke clipboard")
             },
             onOpenCommandManager = { openCommandManagerDialog() },
-            onOpenSettings = { openSettingsSheet() }
+            onOpenSettings = { openSettingsOverlay() }
         )
 
         allAppsOverlay = AllAppsOverlayView(
@@ -223,30 +230,70 @@ class MainActivity : AppCompatActivity() {
             },
             onAllAppsClosed = {}
         ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // In-window 120Hz solid Settings overlay (zero BottomSheetDialog extra Window!)
+        settingsOverlay = SettingsOverlayView(
+            context = this,
+            fonts = fonts,
+            onSetShowIcons = { show -> lifecycleScope.launch { container.preferences.setShowAppIconsOnHome(show) } },
+            onSetFontScale = { preset -> lifecycleScope.launch { container.preferences.setFontScalePreset(preset) } },
+            onSetAutoFocusKeyboard = { enabled -> lifecycleScope.launch { container.preferences.setAutoFocusTerminalKeyboard(enabled) } },
+            onOpenAllApps = { threePaneContainer.openAllAppsImmediate() },
+            onUnhideApp = { pkg ->
+                lifecycleScope.launch {
+                    container.preferences.unhidePackage(pkg)
+                    showToast("Aplikasi ditampilkan kembali di All Apps")
+                }
+            },
+            onOpenCommands = { openCommandManagerDialog() },
+            onOpenNotificationAccess = { openNotificationAccessSettings(this) },
+            onOpenFilterRules = { openManageRulesDialog() },
+            onExportBackup = { exportBackupLauncher.launch("tool-launcher-backup.json") },
+            onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
+            onOpenHomeSettings = { openHomeSettings(this) },
+            onDismiss = {}
+        ).apply {
+            visibility = View.GONE
+        }
+
+        rootHost = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            addView(threePaneContainer)
+            addView(settingsOverlay)
         }
+        setContentView(rootHost)
 
-        setContentView(threePaneContainer)
-
-        ViewCompat.setOnApplyWindowInsetsListener(threePaneContainer) { _, insets ->
+        // Apply system bars ONLY when they actually change; IME uses pure GPU translationY (0 relayout!)
+        ViewCompat.setOnApplyWindowInsetsListener(rootHost) { _, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val bottomWithIme = maxOf(sysBars.bottom, ime.bottom)
 
-            notifPane.applySystemInsets(sysBars.top, bottomWithIme)
-            homePane.applySystemInsets(sysBars.top, sysBars.bottom)
-            terminalPane.applySystemInsets(sysBars.top, bottomWithIme)
-            allAppsOverlay.applySystemInsets(sysBars.top, bottomWithIme)
-            threePaneContainer.applyBottomInset(sysBars.bottom)
+            if (sysBars.top != lastSysTop || sysBars.bottom != lastSysBottom) {
+                lastSysTop = sysBars.top
+                lastSysBottom = sysBars.bottom
+                notifPane.applySystemInsets(sysBars.top, sysBars.bottom)
+                homePane.applySystemInsets(sysBars.top, sysBars.bottom)
+                terminalPane.applySystemInsets(sysBars.top, sysBars.bottom)
+                allAppsOverlay.applySystemInsets(sysBars.top, sysBars.bottom)
+                settingsOverlay.applySystemInsets(sysBars.top, sysBars.bottom)
+                threePaneContainer.applyBottomInset(sysBars.bottom)
+            }
+            terminalPane.applyImeTranslation(ime.bottom)
             insets
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    settingsOverlay.isVisible -> settingsOverlay.closeAnimated()
                     threePaneContainer.isAllAppsOpen -> threePaneContainer.snapAllAppsClosed()
                     threePaneContainer.currentPage != 1 -> threePaneContainer.smoothScrollToPage(1)
                 }
@@ -296,6 +343,7 @@ class MainActivity : AppCompatActivity() {
                 terminalPane.applyTheme(palette, scale)
                 terminalPane.updateBentoUserContent(prefs.quickNote, prefs.lastCalcResult)
                 allAppsOverlay.applyTheme(palette, scale)
+                settingsOverlay.applyTheme(palette)
                 threePaneContainer.applyIndicatorPalette(palette)
             }
         }
@@ -423,40 +471,24 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun openSettingsSheet() {
-        SettingsDialog.show(
-            context = this,
-            fonts = fonts,
+    private fun openSettingsOverlay() {
+        terminalPane.onPaneBecameInactive()
+        settingsOverlay.openAnimated(
             preferences = latestPrefs,
-            isNotificationConnected = isNotifConnected,
-            vipCount = latestVipCount,
-            hiddenApps = latestHiddenApps,
-            onSetShowIcons = { show -> lifecycleScope.launch { container.preferences.setShowAppIconsOnHome(show) } },
-            onSetFontScale = { preset -> lifecycleScope.launch { container.preferences.setFontScalePreset(preset) } },
-            onSetAutoFocusKeyboard = { enabled -> lifecycleScope.launch { container.preferences.setAutoFocusTerminalKeyboard(enabled) } },
-            onOpenAllApps = { threePaneContainer.openAllAppsImmediate() },
-            onUnhideApp = { pkg ->
-                lifecycleScope.launch {
-                    container.preferences.unhidePackage(pkg)
-                    showToast("Aplikasi ditampilkan kembali di All Apps")
-                }
-            },
-            onOpenCommands = { openCommandManagerDialog() },
-            onOpenNotificationAccess = { openNotificationAccessSettings(this) },
-            onOpenFilterRules = { openManageRulesDialog() },
-            onExportBackup = { exportBackupLauncher.launch("3pane-launcher-backup.json") },
-            onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
-            onOpenHomeSettings = { openHomeSettings(this) }
+            connected = isNotifConnected,
+            vips = latestVipCount,
+            hidden = latestHiddenApps
         )
     }
 
     private fun showToast(message: String) {
-        Snackbar.make(threePaneContainer, message, Snackbar.LENGTH_SHORT).show()
+        Snackbar.make(rootHost, message, Snackbar.LENGTH_SHORT).show()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (settingsOverlay.isVisible) settingsOverlay.closeAnimated()
         if (threePaneContainer.isAllAppsOpen) threePaneContainer.snapAllAppsClosed()
         if (threePaneContainer.currentPage != 1) threePaneContainer.smoothScrollToPage(1)
     }

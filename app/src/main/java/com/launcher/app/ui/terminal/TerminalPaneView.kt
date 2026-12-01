@@ -507,8 +507,17 @@ class TerminalPaneView(
             .show()
     }
 
-    fun applySystemInsets(top: Int, bottomWithIme: Int) {
-        setPadding(context.dp(24), top + context.dp(14), context.dp(24), bottomWithIme + context.dp(34))
+    private var navBarBottomPx = 0
+
+    fun applySystemInsets(top: Int, navBottom: Int) {
+        navBarBottomPx = navBottom
+        setPadding(context.dp(24), top + context.dp(14), context.dp(24), navBottom + context.dp(34))
+    }
+
+    /** Pure GPU translationY shift above keyboard — ZERO requestLayout() on 3-pane root! */
+    fun applyImeTranslation(imeBottomPx: Int) {
+        val shift = (imeBottomPx - navBarBottomPx - context.dp(26)).coerceAtLeast(0).toFloat()
+        chipsRecycler.translationY = -shift
     }
 
     fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float) {
@@ -604,47 +613,63 @@ class TerminalPaneView(
     }
 
     fun refreshBentoStats() {
-        // 1. Battery % + charging + temp
-        try {
-            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
-            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-            val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-            val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
-            val tempC = tempTenths / 10
+        uiScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                var pct = -1
+                var isCharging = false
+                var tempC = 0
+                try {
+                    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                    val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                    pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+                    val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                    isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                    tempC = (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10
+                } catch (_: Exception) {}
+
+                var availGb = 0.0
+                var totalGb = 4.0
+                var freeGb = 0.0
+                try {
+                    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    val memInfo = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(memInfo)
+                    availGb = memInfo.availMem / (1024.0 * 1024.0 * 1024.0)
+                    totalGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+                    val stat = StatFs(Environment.getDataDirectory().path)
+                    freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
+                } catch (_: Exception) {}
+
+                val cal = Calendar.getInstance()
+                val minsPassed = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                val frac = (minsPassed / 1440f).coerceIn(0.01f, 0.99f)
+                arrayOf(pct, isCharging, tempC, availGb, totalGb, freeGb, frac)
+            }
+
+            val pct = snapshot[0] as Int
+            val isCharging = snapshot[1] as Boolean
+            val tempC = snapshot[2] as Int
+            val availGb = snapshot[3] as Double
+            val totalGb = snapshot[4] as Double
+            val freeGb = snapshot[5] as Double
+            val frac = snapshot[6] as Float
+
             batteryPctTv.text = if (pct >= 0) "$pct%" else "--%"
             batterySubTv.text = buildString {
                 append(if (isCharging) "Mengisi" else "Baterai")
                 if (tempC > 0) append(" · ${tempC}°C")
             }
-        } catch (_: Exception) {}
-
-        // 2. RAM & Storage
-        try {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val memInfo = ActivityManager.MemoryInfo()
-            am.getMemoryInfo(memInfo)
-            val availGb = memInfo.availMem / (1024.0 * 1024.0 * 1024.0)
-            val totalGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
             ramValTv.text = String.format(Locale.US, "%.1f GB", availGb)
             ramTotalTv.text = String.format(Locale.US, "/ %.0f GB", totalGb)
-
-            val stat = StatFs(Environment.getDataDirectory().path)
-            val freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
             storageTv.text = String.format(Locale.US, "%.0f GB bebas", freeGb)
-        } catch (_: Exception) {}
 
-        // 3. Day progress
-        val cal = Calendar.getInstance()
-        val minsPassed = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        val frac = (minsPassed / 1440f).coerceIn(0.01f, 0.99f)
-        val pct = (frac * 100).toInt()
-        dayProgressTv.text = "Hari ini · $pct%"
-        (dayBarFill.layoutParams as LayoutParams).weight = frac
-        (dayBarTrack.layoutParams as LayoutParams).weight = 1f - frac
-        dayBarFill.requestLayout()
+            val dayPct = (frac * 100).toInt()
+            dayProgressTv.text = "Hari ini · $dayPct%"
+            (dayBarFill.layoutParams as LayoutParams).weight = frac
+            (dayBarTrack.layoutParams as LayoutParams).weight = 1f - frac
+            dayBarFill.requestLayout()
+        }
     }
 
     fun onPaneBecameActive(autoFocus: Boolean) {

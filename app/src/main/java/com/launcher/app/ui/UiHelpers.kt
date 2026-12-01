@@ -1,6 +1,8 @@
 package com.launcher.app.ui
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.View
@@ -8,6 +10,8 @@ import android.view.inputmethod.InputMethodManager
 import androidx.annotation.ColorInt
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.launcher.app.R
 
 class LauncherFonts(context: Context) {
@@ -39,14 +43,30 @@ fun View.applySelectableRipple() {
 fun Int.withAlpha(fraction: Float): Int =
     ColorUtils.setAlphaComponent(this, (fraction.coerceIn(0f, 1f) * 255).toInt())
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 fun View.showKeyboard() {
     requestFocus()
-    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    val act = context.findActivity()
+    if (act != null) {
+        WindowCompat.getInsetsController(act.window, this).show(WindowInsetsCompat.Type.ime())
+    } else {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
 }
 
 fun View.hideKeyboard() {
     clearFocus()
-    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-    imm?.hideSoftInputFromWindow(windowToken, 0)
+    val act = context.findActivity()
+    if (act != null) {
+        WindowCompat.getInsetsController(act.window, this).hide(WindowInsetsCompat.Type.ime())
+    } else {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(windowToken, 0)
+    }
 }
