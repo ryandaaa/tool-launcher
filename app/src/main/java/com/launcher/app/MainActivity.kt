@@ -1,14 +1,21 @@
 package com.launcher.app
 
+import android.app.Activity
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -18,7 +25,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
+import com.launcher.app.data.prefs.BentoTileIds
 import com.launcher.app.data.prefs.LauncherUserPreferences
+import com.launcher.app.data.repository.VipAppDisplay
 import com.launcher.app.domain.MathResult
 import com.launcher.app.domain.NotificationFilterRule
 import com.launcher.app.domain.TerminalCommand
@@ -28,8 +37,11 @@ import com.launcher.app.system.InstalledApp
 import com.launcher.app.system.NotificationBridge
 import com.launcher.app.system.openHomeSettings
 import com.launcher.app.system.openNotificationAccessSettings
+import com.launcher.app.ui.CustomSheetHost
 import com.launcher.app.ui.LauncherFonts
+import com.launcher.app.ui.SheetActionItem
 import com.launcher.app.ui.ThreePaneContainer
+import com.launcher.app.ui.dp
 import com.launcher.app.ui.drawer.AllAppsOverlayView
 import com.launcher.app.ui.home.HomePaneView
 import com.launcher.app.ui.notifications.FilterRuleDialogs
@@ -49,11 +61,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootHost: FrameLayout
     private lateinit var threePaneContainer: ThreePaneContainer
     private lateinit var settingsOverlay: SettingsOverlayView
+    private lateinit var sheetHost: CustomSheetHost
 
     private lateinit var notifPane: NotificationHubPaneView
     private lateinit var homePane: HomePaneView
     private lateinit var terminalPane: TerminalPaneView
     private lateinit var allAppsOverlay: AllAppsOverlayView
+
+    private lateinit var appWidgetManager: AppWidgetManager
+    private lateinit var appWidgetHost: AppWidgetHost
+    private var pendingWidgetId: Int = -1
+    private var boundWidgetId: Int = -1
 
     private var latestPrefs = LauncherUserPreferences()
     private var latestPalette = AdaptivePalette.DefaultDark
@@ -64,6 +82,43 @@ class MainActivity : AppCompatActivity() {
     private var isNotifConnected = false
     private var lastSysTop = -1
     private var lastSysBottom = -1
+
+    private val pickWidgetLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val widgetId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) ?: pendingWidgetId
+        if (result.resultCode == Activity.RESULT_OK && widgetId != -1) {
+            val info = appWidgetManager.getAppWidgetInfo(widgetId)
+            if (info?.configure != null) {
+                val configIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+                    component = info.configure
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                }
+                try {
+                    configureWidgetLauncher.launch(configIntent)
+                    return@registerForActivityResult
+                } catch (_: Exception) {
+                    // Proceed directly if configure activity cannot be launched
+                }
+            }
+            commitAndroidWidget(widgetId)
+        } else if (pendingWidgetId != -1) {
+            appWidgetHost.deleteAppWidgetId(pendingWidgetId)
+            pendingWidgetId = -1
+        }
+    }
+
+    private val configureWidgetLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val widgetId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) ?: pendingWidgetId
+        if (result.resultCode == Activity.RESULT_OK && widgetId != -1) {
+            commitAndroidWidget(widgetId)
+        } else if (pendingWidgetId != -1) {
+            appWidgetHost.deleteAppWidgetId(pendingWidgetId)
+            pendingWidgetId = -1
+        }
+    }
 
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -112,26 +167,34 @@ class MainActivity : AppCompatActivity() {
 
         container = (application as LauncherApp).container
         fonts = LauncherFonts(this)
+        appWidgetManager = AppWidgetManager.getInstance(applicationContext)
+        appWidgetHost = AppWidgetHost(applicationContext, APPWIDGET_HOST_ID)
+
+        sheetHost = CustomSheetHost(this, fonts)
 
         notifPane = NotificationHubPaneView(
             context = this,
             fonts = fonts,
             onOpenNotificationAccess = { openNotificationAccessSettings(this) },
             onOpenNotification = { NotificationBridge.openNotification(it) },
+            onTriggerNotificationAction = { action ->
+                val ok = NotificationBridge.triggerAction(action)
+                if (!ok) showToast("Aksi notifikasi tidak tersedia")
+            },
             onDismissNotification = { NotificationBridge.dismissNotification(it) },
             onSendInlineReply = { notif, text ->
                 val sent = NotificationBridge.sendInlineReply(this, notif, text)
                 showToast(if (sent) "Balasan terkirim ke ${notif.appName}" else "Gagal mengirim balasan cepat")
             },
             onRequestFilterRule = { notif ->
-                FilterRuleDialogs.showCreateFromNotification(this, notif) { pkg, kw, autoDismiss ->
+                FilterRuleDialogs.showCreateFromNotification(this, sheetHost, fonts, latestPalette, notif) { pkg, kw, autoDismiss ->
                     lifecycleScope.launch {
                         container.notificationRepository.addRule(pkg, kw, autoDismiss)
                         showToast("Aturan filter notifikasi ditambahkan")
                     }
                 }
             },
-            onOpenManageRules = { openManageRulesDialog() },
+            onOpenManageRules = { openManageRulesSheet() },
             onOpenSettings = { openSettingsOverlay() }
         )
 
@@ -147,9 +210,7 @@ class MainActivity : AppCompatActivity() {
                 lifecycleScope.launch { container.appRepository.recordAppLaunch(pkg) }
             },
             onOpenNotification = { NotificationBridge.openNotification(it) },
-            onMoveVip = { pkg, up -> lifecycleScope.launch { container.appRepository.moveVip(pkg, up) } },
-            onRemoveVip = { pkg -> lifecycleScope.launch { container.appRepository.unpinFromVip(pkg) } },
-            onOpenAppInfo = { pkg -> container.appMonitor.openAppInfo(pkg) },
+            onVipLongPress = { vip, index, total -> openVipActionSheet(vip, index, total) },
             onOpenAllApps = { threePaneContainer.openAllAppsImmediate() },
             onMediaTogglePlayPause = { NotificationBridge.togglePlayPause() },
             onMediaSkipNext = { NotificationBridge.skipNext() },
@@ -161,15 +222,14 @@ class MainActivity : AppCompatActivity() {
             fonts = fonts,
             iconCache = container.iconCache,
             uiScope = lifecycleScope,
-            onExecuteResult = { result -> handleTerminalResult(result) },
-            onSaveQuickNote = { note ->
-                lifecycleScope.launch { container.preferences.setQuickNote(note) }
-            },
+            onExecuteResult = { result, rawQuery -> handleTerminalResult(result, rawQuery) },
+            onEditQuickNoteRequest = { openQuickNoteSheet() },
             onCopyCalcText = { formatted ->
                 copyToClipboard(formatted)
                 showToast("Hasil $formatted disalin ke clipboard")
             },
-            onOpenCommandManager = { openCommandManagerDialog() },
+            onPickAndroidWidget = { launchAndroidWidgetPicker() },
+            onOpenCommandManager = { openCommandManagerSheet() },
             onOpenSettings = { openSettingsOverlay() }
         )
 
@@ -183,28 +243,7 @@ class MainActivity : AppCompatActivity() {
                 container.appMonitor.launchApp(app.packageName, app.activityName)
                 lifecycleScope.launch { container.appRepository.recordAppLaunch(app.packageName) }
             },
-            onToggleVip = { app, shouldPin ->
-                lifecycleScope.launch {
-                    if (shouldPin) {
-                        val res = container.appRepository.pinToVip(app)
-                        showToast(
-                            if (res.isSuccess) "${app.label} ditambahkan ke VIP"
-                            else res.exceptionOrNull()?.message ?: "Maksimal 8 aplikasi VIP"
-                        )
-                    } else {
-                        container.appRepository.unpinFromVip(app.packageName)
-                        showToast("${app.label} dihapus dari VIP")
-                    }
-                }
-            },
-            onHideApp = { app ->
-                lifecycleScope.launch {
-                    container.preferences.hidePackage(app.packageName)
-                    showToast("${app.label} disembunyikan (bisa dibuka lagi di Pengaturan)")
-                }
-            },
-            onOpenAppInfo = { pkg -> container.appMonitor.openAppInfo(pkg) },
-            onUninstallApp = { pkg -> container.appMonitor.requestUninstall(pkg) },
+            onAppLongPress = { app, isVip -> openDrawerAppActionSheet(app, isVip) },
             onDismiss = { threePaneContainer.snapAllAppsClosed() }
         )
 
@@ -225,9 +264,7 @@ class MainActivity : AppCompatActivity() {
                     terminalPane.onPaneBecameInactive()
                 }
             },
-            onAllAppsOpened = {
-                allAppsOverlay.resetOnOpen()
-            },
+            onAllAppsOpened = { allAppsOverlay.resetOnOpen() },
             onAllAppsClosed = {}
         ).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -236,23 +273,28 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // In-window 120Hz solid Settings overlay (zero BottomSheetDialog extra Window!)
         settingsOverlay = SettingsOverlayView(
             context = this,
             fonts = fonts,
+            sheetHost = sheetHost,
             onSetShowIcons = { show -> lifecycleScope.launch { container.preferences.setShowAppIconsOnHome(show) } },
             onSetFontScale = { preset -> lifecycleScope.launch { container.preferences.setFontScalePreset(preset) } },
+            onSetBentoTheme = { style -> lifecycleScope.launch { container.preferences.setBentoThemeStyle(style) } },
+            onSetClockAlignment = { align -> lifecycleScope.launch { container.preferences.setHomeClockAlignment(align) } },
             onSetAutoFocusKeyboard = { enabled -> lifecycleScope.launch { container.preferences.setAutoFocusTerminalKeyboard(enabled) } },
             onOpenAllApps = { threePaneContainer.openAllAppsImmediate() },
+            onOpenBentoEditor = { openBentoEditorSheet() },
+            onPickAndroidWidget = { launchAndroidWidgetPicker() },
+            onRemoveAndroidWidget = { removeAndroidWidget() },
             onUnhideApp = { pkg ->
                 lifecycleScope.launch {
                     container.preferences.unhidePackage(pkg)
                     showToast("Aplikasi ditampilkan kembali di All Apps")
                 }
             },
-            onOpenCommands = { openCommandManagerDialog() },
+            onOpenCommands = { openCommandManagerSheet() },
             onOpenNotificationAccess = { openNotificationAccessSettings(this) },
-            onOpenFilterRules = { openManageRulesDialog() },
+            onOpenFilterRules = { openManageRulesSheet() },
             onExportBackup = { exportBackupLauncher.launch("tool-launcher-backup.json") },
             onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
             onOpenHomeSettings = { openHomeSettings(this) },
@@ -268,10 +310,10 @@ class MainActivity : AppCompatActivity() {
             )
             addView(threePaneContainer)
             addView(settingsOverlay)
+            addView(sheetHost)
         }
         setContentView(rootHost)
 
-        // Apply system bars ONLY when they actually change; IME uses pure GPU translationY (0 relayout!)
         ViewCompat.setOnApplyWindowInsetsListener(rootHost) { _, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -286,6 +328,7 @@ class MainActivity : AppCompatActivity() {
                 settingsOverlay.applySystemInsets(sysBars.top, sysBars.bottom)
                 threePaneContainer.applyBottomInset(sysBars.bottom)
             }
+            sheetHost.applyBottomInset(maxOf(sysBars.bottom, ime.bottom))
             terminalPane.applyImeTranslation(ime.bottom)
             insets
         }
@@ -293,6 +336,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    sheetHost.isSheetOpen -> sheetHost.dismiss()
                     settingsOverlay.isVisible -> settingsOverlay.closeAnimated()
                     threePaneContainer.isAllAppsOpen -> threePaneContainer.snapAllAppsClosed()
                     threePaneContainer.currentPage != 1 -> threePaneContainer.smoothScrollToPage(1)
@@ -301,6 +345,235 @@ class MainActivity : AppCompatActivity() {
         })
 
         observeState()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        try {
+            appWidgetHost.startListening()
+        } catch (_: Exception) {}
+    }
+
+    override fun onStop() {
+        try {
+            appWidgetHost.stopListening()
+        } catch (_: Exception) {}
+        super.onStop()
+    }
+
+    private fun launchAndroidWidgetPicker() {
+        try {
+            pendingWidgetId = appWidgetHost.allocateAppWidgetId()
+            val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId)
+            }
+            pickWidgetLauncher.launch(pickIntent)
+        } catch (_: Exception) {
+            showToast("Pemilih widget Android tidak tersedia di perangkat ini")
+        }
+    }
+
+    private fun commitAndroidWidget(widgetId: Int) {
+        if (boundWidgetId != -1 && boundWidgetId != widgetId) {
+            appWidgetHost.deleteAppWidgetId(boundWidgetId)
+        }
+        pendingWidgetId = -1
+        lifecycleScope.launch {
+            container.preferences.setAppWidgetId(widgetId)
+        }
+        bindHostedWidgetView(widgetId)
+        showToast("Widget Android terpasang di Pane 2")
+    }
+
+    private fun removeAndroidWidget() {
+        if (boundWidgetId != -1) {
+            appWidgetHost.deleteAppWidgetId(boundWidgetId)
+            boundWidgetId = -1
+        }
+        terminalPane.setHostedAndroidWidget(null)
+        lifecycleScope.launch {
+            container.preferences.setAppWidgetId(-1)
+        }
+        showToast("Widget Android dihapus")
+    }
+
+    private fun bindHostedWidgetView(widgetId: Int) {
+        if (widgetId == -1) {
+            boundWidgetId = -1
+            terminalPane.setHostedAndroidWidget(null)
+            return
+        }
+        if (boundWidgetId == widgetId) return
+        val info = appWidgetManager.getAppWidgetInfo(widgetId) ?: return
+        try {
+            val hostView = appWidgetHost.createView(applicationContext, widgetId, info)
+            hostView.setAppWidget(widgetId, info)
+            boundWidgetId = widgetId
+            terminalPane.setHostedAndroidWidget(hostView)
+        } catch (_: Exception) {}
+    }
+
+    private fun openVipActionSheet(vip: VipAppDisplay, index: Int, total: Int) {
+        lifecycleScope.launch {
+            val shortcuts = container.appMonitor.loadAppShortcuts(vip.packageName)
+            val actions = buildList {
+                shortcuts.forEach { sc ->
+                    add(SheetActionItem(label = sc.label, subtitle = "Pintasan aplikasi", isAccent = true) {
+                        container.appMonitor.launchShortcut(sc.packageName, sc.id)
+                    })
+                }
+                if (index > 0) {
+                    add(SheetActionItem("Pindah ke Atas") {
+                        lifecycleScope.launch { container.appRepository.moveVip(vip.packageName, true) }
+                    })
+                }
+                if (index < total - 1) {
+                    add(SheetActionItem("Pindah ke Bawah") {
+                        lifecycleScope.launch { container.appRepository.moveVip(vip.packageName, false) }
+                    })
+                }
+                add(SheetActionItem("Ubah Nama Aplikasi") {
+                    openRenameAppSheet(vip.packageName, vip.label)
+                })
+                add(SheetActionItem("Hapus dari VIP") {
+                    lifecycleScope.launch { container.appRepository.unpinFromVip(vip.packageName) }
+                })
+                add(SheetActionItem("Info Aplikasi") {
+                    container.appMonitor.openAppInfo(vip.packageName)
+                })
+            }
+            sheetHost.showActionSheet(title = vip.label, subtitle = vip.packageName, items = actions)
+        }
+    }
+
+    private fun openDrawerAppActionSheet(app: InstalledApp, isVip: Boolean) {
+        lifecycleScope.launch {
+            val shortcuts = container.appMonitor.loadAppShortcuts(app.packageName)
+            val actions = buildList {
+                shortcuts.forEach { sc ->
+                    add(SheetActionItem(label = sc.label, subtitle = "Pintasan aplikasi", isAccent = true) {
+                        threePaneContainer.snapAllAppsClosed()
+                        container.appMonitor.launchShortcut(sc.packageName, sc.id)
+                    })
+                }
+                add(SheetActionItem(if (isVip) "Hapus dari VIP" else "Sematkan ke VIP") {
+                    lifecycleScope.launch {
+                        if (!isVip) {
+                            val res = container.appRepository.pinToVip(app)
+                            showToast(
+                                if (res.isSuccess) "${app.label} ditambahkan ke VIP"
+                                else res.exceptionOrNull()?.message ?: "Maksimal 8 aplikasi VIP"
+                            )
+                        } else {
+                            container.appRepository.unpinFromVip(app.packageName)
+                            showToast("${app.label} dihapus dari VIP")
+                        }
+                    }
+                })
+                add(SheetActionItem("Ubah Nama Aplikasi") {
+                    openRenameAppSheet(app.packageName, app.label)
+                })
+                add(SheetActionItem("Sembunyikan Aplikasi") {
+                    lifecycleScope.launch {
+                        container.preferences.hidePackage(app.packageName)
+                        showToast("${app.label} disembunyikan")
+                    }
+                })
+                add(SheetActionItem("Info Aplikasi") {
+                    container.appMonitor.openAppInfo(app.packageName)
+                })
+                add(SheetActionItem("Uninstall") {
+                    container.appMonitor.requestUninstall(app.packageName)
+                })
+            }
+            sheetHost.showActionSheet(title = app.label, subtitle = app.packageName, items = actions)
+        }
+    }
+
+    private fun openRenameAppSheet(packageName: String, currentLabel: String) {
+        sheetHost.showTextInputSheet(
+            title = "Ubah Nama Aplikasi",
+            subtitle = packageName,
+            initialText = currentLabel,
+            hint = "Nama baru...",
+            positiveLabel = "Simpan",
+            neutralLabel = "Reset Asli",
+            onSubmit = { newName ->
+                lifecycleScope.launch {
+                    container.appRepository.renameApp(packageName, newName)
+                    showToast("Nama aplikasi diperbarui")
+                }
+            },
+            onNeutral = {
+                lifecycleScope.launch {
+                    container.appRepository.resetAppName(packageName)
+                    showToast("Nama aplikasi dikembalikan ke bawaan")
+                }
+            }
+        )
+    }
+
+    private fun openQuickNoteSheet() {
+        sheetHost.showTextInputSheet(
+            title = "Catatan Kilat",
+            initialText = latestPrefs.quickNote,
+            hint = "Tulis catatan cepat (resi, to-do, ide)...",
+            positiveLabel = "Simpan",
+            neutralLabel = "Hapus",
+            multiLine = true,
+            onSubmit = { note ->
+                lifecycleScope.launch { container.preferences.setQuickNote(note) }
+            },
+            onNeutral = {
+                lifecycleScope.launch { container.preferences.setQuickNote("") }
+            }
+        )
+    }
+
+    private fun openBentoEditorSheet() {
+        val workingOrder = latestPrefs.bentoOrder.toMutableList()
+        val workingDisabled = latestPrefs.disabledBentoTiles.toMutableSet()
+
+        fun renderEditor() {
+            sheetHost.showCustomSheet(
+                title = "Editor Bento Grid",
+                subtitle = "Atur urutan dan aktifkan/matikan tile Pane 2"
+            ) { container ->
+                workingOrder.forEachIndexed { idx, tileId ->
+                    val enabled = !workingDisabled.contains(tileId)
+                    val row = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(10), 0, dp(10))
+                    }
+                    row.addView(TextView(this@MainActivity).apply {
+                        text = BentoTileIds.labelFor(tileId)
+                        typeface = fonts.semiBold
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                        setTextColor(latestPalette.onSurfacePrimary)
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    if (idx > 0) {
+                        row.addView(sheetHost.makeFlatButton("↑", isPrimary = false) {
+                            val item = workingOrder.removeAt(idx)
+                            workingOrder.add(idx - 1, item)
+                            lifecycleScope.launch { this@MainActivity.container.preferences.setBentoConfig(workingOrder, workingDisabled) }
+                            renderEditor()
+                        }.apply {
+                            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+                        })
+                    }
+                    row.addView(sheetHost.makeFlatButton(if (enabled) "AKTIF" else "MATI", isPrimary = enabled) {
+                        if (enabled) workingDisabled.add(tileId) else workingDisabled.remove(tileId)
+                        lifecycleScope.launch { this@MainActivity.container.preferences.setBentoConfig(workingOrder, workingDisabled) }
+                        renderEditor()
+                    })
+                    container.addView(row)
+                    if (idx < workingOrder.lastIndex) container.addView(sheetHost.makeHairline())
+                }
+            }
+        }
+        renderEditor()
     }
 
     private fun requestHighestRefreshRate() {
@@ -320,9 +593,7 @@ class MainActivity : AppCompatActivity() {
             val params = window.attributes
             params.preferredDisplayModeId = bestMode.modeId
             window.attributes = params
-        } catch (_: Exception) {
-            // Safe fallback
-        }
+        } catch (_: Exception) {}
     }
 
     private fun observeState() {
@@ -338,13 +609,16 @@ class MainActivity : AppCompatActivity() {
                 controller.isAppearanceLightStatusBars = !palette.isDarkWallpaper
                 controller.isAppearanceLightNavigationBars = !palette.isDarkWallpaper
 
-                notifPane.applyTheme(palette, scale)
-                homePane.applyTheme(palette, scale)
-                terminalPane.applyTheme(palette, scale)
+                notifPane.applyTheme(palette, scale, prefs.bentoThemeStyle)
+                homePane.applyTheme(palette, scale, prefs.homeClockAlignment)
+                terminalPane.applyTheme(palette, scale, prefs.bentoThemeStyle)
                 terminalPane.updateBentoUserContent(prefs.quickNote, prefs.lastCalcResult)
+                terminalPane.updateBentoLayoutConfig(prefs.bentoOrder, prefs.disabledBentoTiles)
                 allAppsOverlay.applyTheme(palette, scale)
                 settingsOverlay.applyTheme(palette)
+                sheetHost.applyTheme(palette)
                 threePaneContainer.applyIndicatorPalette(palette)
+                bindHostedWidgetView(prefs.appWidgetId)
             }
         }
 
@@ -412,8 +686,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleTerminalResult(result: TerminalResult) {
+    private fun handleTerminalResult(result: TerminalResult, rawQuery: String) {
+        if (rawQuery.isNotEmpty()) {
+            lifecycleScope.launch { container.preferences.pushTerminalHistory(rawQuery) }
+        }
         when (result) {
+            is TerminalResult.UnitConversionResult -> {
+                copyToClipboard(result.copyValue)
+                lifecycleScope.launch { container.preferences.setLastCalcResult(result.formattedResult) }
+                showToast("Hasil ${result.formattedResult} disalin ke clipboard")
+            }
             is TerminalResult.CalculatorResult -> {
                 val math = result.mathResult
                 if (math is MathResult.Success) {
@@ -423,6 +705,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             is TerminalResult.WebCommandAction -> container.appMonitor.openUrl(result.encodedUrl)
+            is TerminalResult.SystemSettingAction -> container.appMonitor.openSystemSetting(result.setting.id)
             is TerminalResult.AppLaunchAction -> {
                 container.appMonitor.launchApp(result.app.packageName, result.app.activityName)
                 lifecycleScope.launch { container.appRepository.recordAppLaunch(result.app.packageName) }
@@ -433,12 +716,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun copyToClipboard(text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("Calculator Result", text))
+        cm?.setPrimaryClip(ClipData.newPlainText("Tool Launcher Result", text))
     }
 
-    private fun openManageRulesDialog() {
+    private fun openManageRulesSheet() {
         FilterRuleDialogs.showManageRules(
             context = this,
+            sheetHost = sheetHost,
+            fonts = fonts,
+            palette = latestPalette,
             rules = latestRules,
             onAddRule = { pkg, kw, autoDismiss ->
                 lifecycleScope.launch { container.notificationRepository.addRule(pkg, kw, autoDismiss) }
@@ -452,9 +738,12 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun openCommandManagerDialog() {
+    private fun openCommandManagerSheet() {
         CustomCommandDialog.show(
             context = this,
+            sheetHost = sheetHost,
+            fonts = fonts,
+            palette = latestPalette,
             commands = latestCommands,
             onSave = { prefix, label, template, pinned ->
                 lifecycleScope.launch {
@@ -488,6 +777,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (sheetHost.isSheetOpen) sheetHost.dismiss()
         if (settingsOverlay.isVisible) settingsOverlay.closeAnimated()
         if (threePaneContainer.isAllAppsOpen) threePaneContainer.snapAllAppsClosed()
         if (threePaneContainer.currentPage != 1) threePaneContainer.smoothScrollToPage(1)
@@ -500,5 +790,9 @@ class MainActivity : AppCompatActivity() {
         if (threePaneContainer.currentPage == 2) {
             terminalPane.refreshBentoStats()
         }
+    }
+
+    companion object {
+        private const val APPWIDGET_HOST_ID = 1024
     }
 }

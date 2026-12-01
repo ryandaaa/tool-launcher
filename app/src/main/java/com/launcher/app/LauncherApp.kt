@@ -49,6 +49,7 @@ class AppContainer(context: Context) {
             appMonitor = appMonitor,
             vipAppDao = database.vipAppDao(),
             appUsageDao = database.appUsageDao(),
+            appOverrideDao = database.appOverrideDao(),
             iconCache = iconCache
         )
         appScope.launch {

@@ -19,16 +19,16 @@ import com.launcher.app.domain.NotificationFilterEngine
 import com.launcher.app.domain.NotificationFilterRule
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 
 data class ReplyActionInfo(
     val actionTitle: String,
@@ -36,6 +36,11 @@ data class ReplyActionInfo(
     val remoteInputLabel: String,
     val pendingIntent: PendingIntent,
     val remoteInput: RemoteInput
+)
+
+data class NotificationActionInfo(
+    val title: String,
+    val pendingIntent: PendingIntent
 )
 
 data class LauncherNotification(
@@ -47,7 +52,8 @@ data class LauncherNotification(
     val timestamp: Long,
     val isOngoing: Boolean,
     val contentIntent: PendingIntent?,
-    val replyAction: ReplyActionInfo?
+    val replyAction: ReplyActionInfo?,
+    val actions: List<NotificationActionInfo> = emptyList()
 ) {
     fun toFilterable(): FilterableNotification = FilterableNotification(
         key = key,
@@ -117,15 +123,22 @@ object NotificationBridge {
     fun dismissNotification(key: String) {
         try {
             serviceRef?.get()?.cancelNotification(key)
-        } catch (_: Exception) {
-            // Safe no-op if service disconnected or notification is non-dismissible
-        }
+        } catch (_: Exception) {}
     }
 
     fun openNotification(notification: LauncherNotification): Boolean {
         val intent = notification.contentIntent ?: return false
         return try {
             intent.send()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun triggerAction(action: NotificationActionInfo): Boolean {
+        return try {
+            action.pendingIntent.send()
             true
         } catch (_: Exception) {
             false
@@ -153,30 +166,20 @@ object NotificationBridge {
         val controller = activeMediaControllerRef?.get() ?: return
         val isPlaying = _activeMedia.value?.isPlaying == true
         try {
-            if (isPlaying) {
-                controller.transportControls.pause()
-            } else {
-                controller.transportControls.play()
-            }
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+            if (isPlaying) controller.transportControls.pause() else controller.transportControls.play()
+        } catch (_: Exception) {}
     }
 
     fun skipNext() {
         try {
             activeMediaControllerRef?.get()?.transportControls?.skipToNext()
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
     }
 
     fun skipPrevious() {
         try {
             activeMediaControllerRef?.get()?.transportControls?.skipToPrevious()
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
     }
 
     fun openMediaApp(context: Context) {
@@ -187,9 +190,7 @@ object NotificationBridge {
                 sessionIntent.send()
                 return
             }
-        } catch (_: Exception) {
-            // Fallback to package launch below
-        }
+        } catch (_: Exception) {}
         val pkg = _activeMedia.value?.packageName ?: return
         try {
             val launch = context.applicationContext.packageManager.getLaunchIntentForPackage(pkg)
@@ -197,9 +198,7 @@ object NotificationBridge {
             if (launch != null) {
                 context.applicationContext.startActivity(launch)
             }
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
     }
 }
 
@@ -209,9 +208,7 @@ fun openNotificationAccessSettings(context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-    } catch (_: Exception) {
-        // Safe no-op
-    }
+    } catch (_: Exception) {}
 }
 
 fun openHomeSettings(context: Context) {
@@ -220,9 +217,7 @@ fun openHomeSettings(context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-    } catch (_: Exception) {
-        // Safe no-op
-    }
+    } catch (_: Exception) {}
 }
 
 class LauncherNotificationService : NotificationListenerService() {
@@ -283,9 +278,7 @@ class LauncherNotificationService : NotificationListenerService() {
                     if (decision.shouldAutoDismiss && !sbn.isOngoing) {
                         try {
                             cancelNotification(sbn.key)
-                        } catch (_: Exception) {
-                            // Ignore if system refuses cancellation
-                        }
+                        } catch (_: Exception) {}
                     }
                 }
                 refreshNotificationsSnapshot()
@@ -333,12 +326,12 @@ class LauncherNotificationService : NotificationListenerService() {
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         }
 
-        // Filter out redundant empty group summaries
         if (isGroupSummary && text.isEmpty()) return null
         if (title.isEmpty() && text.isEmpty()) return null
 
         val appName = resolveAppName(sbn.packageName)
         val replyAction = extractReplyAction(notification)
+        val regularActions = extractRegularActions(notification)
 
         return LauncherNotification(
             key = sbn.key,
@@ -349,7 +342,8 @@ class LauncherNotificationService : NotificationListenerService() {
             timestamp = sbn.postTime,
             isOngoing = sbn.isOngoing || (notification.flags and Notification.FLAG_NO_CLEAR) != 0,
             contentIntent = notification.contentIntent,
-            replyAction = replyAction
+            replyAction = replyAction,
+            actions = regularActions
         )
     }
 
@@ -368,6 +362,18 @@ class LauncherNotificationService : NotificationListenerService() {
             )
         }
         return null
+    }
+
+    private fun extractRegularActions(notification: Notification): List<NotificationActionInfo> {
+        val actions = notification.actions ?: return emptyList()
+        return actions.mapNotNull { action ->
+            val hasFreeFormInput = action.remoteInputs?.any { it.allowFreeFormInput } == true
+            if (hasFreeFormInput) return@mapNotNull null
+            val pi = action.actionIntent ?: return@mapNotNull null
+            val title = action.title?.toString()?.trim().orEmpty()
+            if (title.isEmpty()) return@mapNotNull null
+            NotificationActionInfo(title = title, pendingIntent = pi)
+        }.take(3)
     }
 
     private fun resolveAppName(pkg: String): String {
@@ -422,9 +428,7 @@ class LauncherNotificationService : NotificationListenerService() {
         observedController = preferred
         try {
             preferred.registerCallback(mediaCallback)
-        } catch (_: Exception) {
-            // Safe fallback
-        }
+        } catch (_: Exception) {}
         updateMediaFromController(preferred)
     }
 
@@ -460,15 +464,11 @@ class LauncherNotificationService : NotificationListenerService() {
     private fun teardownMediaObserver() {
         try {
             observedController?.unregisterCallback(mediaCallback)
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
         observedController = null
         try {
             mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
         mediaSessionManager = null
     }
 }

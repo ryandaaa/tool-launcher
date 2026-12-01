@@ -1,5 +1,7 @@
 package com.launcher.app.data.repository
 
+import com.launcher.app.data.local.AppOverrideDao
+import com.launcher.app.data.local.AppOverrideEntity
 import com.launcher.app.data.local.AppUsageDao
 import com.launcher.app.data.local.AppUsageEntity
 import com.launcher.app.data.local.VipAppDao
@@ -24,17 +26,34 @@ class AppRepository(
     private val appMonitor: AppMonitor,
     private val vipAppDao: VipAppDao,
     private val appUsageDao: AppUsageDao,
+    private val appOverrideDao: AppOverrideDao,
     private val iconCache: IconCache
 ) {
     companion object {
         const val MAX_VIP_APPS = 8
     }
 
-    val installedApps: Flow<List<InstalledApp>> = appMonitor.installedApps
+    val installedApps: Flow<List<InstalledApp>> = combine(
+        appMonitor.installedApps,
+        appOverrideDao.observeAll()
+    ) { installed, overrides ->
+        val overrideMap = overrides.associate { it.packageName to it.customLabel }
+        installed
+            .map { app ->
+                val custom = overrideMap[app.packageName]?.trim()?.takeIf { it.isNotEmpty() }
+                if (custom != null) {
+                    val ch = custom.firstOrNull()?.uppercaseChar()?.let { if (it in 'A'..'Z') it else '#' } ?: '#'
+                    app.copy(label = custom, firstLetter = ch)
+                } else {
+                    app
+                }
+            }
+            .sortedBy { it.label.lowercase() }
+    }
 
     val vipApps: Flow<List<VipAppDisplay>> = combine(
         vipAppDao.observeVipApps(),
-        appMonitor.installedApps
+        installedApps
     ) { vipEntities, installed ->
         val installedByPkg = installed.associateBy { it.packageName }
         vipEntities
@@ -52,7 +71,7 @@ class AppRepository(
     }
 
     val terminalApps: Flow<List<TerminalAppItem>> = combine(
-        appMonitor.installedApps,
+        installedApps,
         appUsageDao.observeAllUsage()
     ) { installed, usages ->
         val usageMap = usages.associateBy { it.packageName }
@@ -64,6 +83,19 @@ class AppRepository(
                 launchCount = usageMap[app.packageName]?.launchCount ?: 0
             )
         }
+    }
+
+    suspend fun renameApp(packageName: String, newLabel: String) = withContext(Dispatchers.IO) {
+        val clean = newLabel.trim()
+        if (clean.isEmpty()) {
+            appOverrideDao.deleteByPackage(packageName)
+        } else {
+            appOverrideDao.upsert(AppOverrideEntity(packageName = packageName, customLabel = clean))
+        }
+    }
+
+    suspend fun resetAppName(packageName: String) = withContext(Dispatchers.IO) {
+        appOverrideDao.deleteByPackage(packageName)
     }
 
     suspend fun getAllVipEntities(): List<VipAppEntity> = withContext(Dispatchers.IO) {
@@ -129,6 +161,7 @@ class AppRepository(
     suspend fun handlePackageRemoved(packageName: String) = withContext(Dispatchers.IO) {
         vipAppDao.deleteByPackage(packageName)
         appUsageDao.deleteByPackage(packageName)
+        appOverrideDao.deleteByPackage(packageName)
         iconCache.evictPackage(packageName)
         normalizeSortOrder()
     }

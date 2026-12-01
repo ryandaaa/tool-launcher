@@ -94,3 +94,18 @@ interface NotificationFilterRuleDao {
     @Query("DELETE FROM notification_filter_rules")
     suspend fun deleteAll()
 }
+
+@Dao
+interface AppOverrideDao {
+    @Query("SELECT * FROM app_overrides")
+    fun observeAll(): Flow<List<AppOverrideEntity>>
+
+    @Query("SELECT * FROM app_overrides")
+    suspend fun getAll(): List<AppOverrideEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(override: AppOverrideEntity)
+
+    @Query("DELETE FROM app_overrides WHERE packageName = :packageName")
+    suspend fun deleteByPackage(packageName: String)
+}

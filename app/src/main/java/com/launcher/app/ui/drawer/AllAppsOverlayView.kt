@@ -18,7 +18,6 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
@@ -38,23 +37,13 @@ import com.launcher.app.ui.withAlpha
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/**
- * Ultra-fast solid-background All Apps Drawer:
- * - 1:1 swipe-down to close when scrolled to top
- * - Smooth thumb-following alphabet bubble popup + micro haptic tick
- * - Press Enter/Go in search bar to immediately launch top matched app
- * - Long-press to Pin/Unpin VIP, Hide App, App Info, or Uninstall
- */
 class AllAppsOverlayView(
     context: Context,
     private val fonts: LauncherFonts,
     private val iconCache: IconCache,
     private val uiScope: CoroutineScope,
     private val onLaunchApp: (InstalledApp) -> Unit,
-    private val onToggleVip: (InstalledApp, Boolean) -> Unit,
-    private val onHideApp: (InstalledApp) -> Unit,
-    private val onOpenAppInfo: (String) -> Unit,
-    private val onUninstallApp: (String) -> Unit,
+    private val onAppLongPress: (InstalledApp, Boolean) -> Unit,
     private val onDismiss: () -> Unit
 ) : LinearLayout(context) {
 
@@ -154,7 +143,6 @@ class AllAppsOverlayView(
             )
         }
 
-        // Smooth thumb-following Onest Bold letter bubble next to the right-edge alphabet bar
         val bubblePx = context.dp(64)
         letterPopup = TextView(context).apply {
             typeface = fonts.bold
@@ -198,9 +186,7 @@ class AllAppsOverlayView(
                     }
                 }
             },
-            onScrubEnd = {
-                hidePopupSmoothly()
-            }
+            onScrubEnd = { hidePopupSmoothly() }
         ).apply {
             layoutParams = FrameLayout.LayoutParams(
                 context.dp(28),
@@ -222,7 +208,6 @@ class AllAppsOverlayView(
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        // Press Enter/Go in search bar to immediately launch top filtered app
         searchInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
                 currentFiltered.firstOrNull()?.let { topApp ->
@@ -236,7 +221,6 @@ class AllAppsOverlayView(
         applyTheme(palette, fontScale)
     }
 
-    /** Returns true when list is at the very top so ThreePaneContainer can start 1:1 swipe-down to close. */
     fun canSwipeDownToClose(): Boolean = !recyclerView.canScrollVertically(-1)
 
     private fun hidePopupSmoothly() {
@@ -394,22 +378,8 @@ class AllAppsOverlayView(
                     searchInput.hideKeyboard()
                     onLaunchApp(app)
                 }
-                row.setOnLongClickListener { view ->
-                    val popup = PopupMenu(context, view)
-                    popup.menu.add(0, 1, 0, if (isVip) "Hapus dari VIP" else "Sematkan ke VIP")
-                    popup.menu.add(0, 2, 1, "Sembunyikan Aplikasi")
-                    popup.menu.add(0, 3, 2, "Info Aplikasi")
-                    popup.menu.add(0, 4, 3, "Uninstall")
-                    popup.setOnMenuItemClickListener { item ->
-                        when (item.itemId) {
-                            1 -> onToggleVip(app, !isVip)
-                            2 -> onHideApp(app)
-                            3 -> onOpenAppInfo(app.packageName)
-                            4 -> onUninstallApp(app.packageName)
-                        }
-                        true
-                    }
-                    popup.show()
+                row.setOnLongClickListener {
+                    onAppLongPress(app, isVip)
                     true
                 }
             }

@@ -42,3 +42,10 @@ data class NotificationFilterRuleEntity(
     val autoDismiss: Boolean,
     val isEnabled: Boolean = true
 )
+
+@Entity(tableName = "app_overrides")
+data class AppOverrideEntity(
+    @PrimaryKey
+    val packageName: String,
+    val customLabel: String
+)

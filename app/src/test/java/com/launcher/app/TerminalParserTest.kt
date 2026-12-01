@@ -1,11 +1,14 @@
 package com.launcher.app
 
 import com.launcher.app.domain.MathResult
+import com.launcher.app.domain.SystemSettingsCatalog
 import com.launcher.app.domain.TerminalAppItem
 import com.launcher.app.domain.TerminalCommand
 import com.launcher.app.domain.TerminalParser
 import com.launcher.app.domain.TerminalResult
+import com.launcher.app.domain.UnitConverter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -91,6 +94,47 @@ class TerminalParserTest {
 
         val invalidChars = (TerminalParser.parse("= hello", sampleApps, defaultCommands).first() as TerminalResult.CalculatorResult).mathResult
         assertTrue(invalidChars is MathResult.Error)
+    }
+
+    @Test
+    fun unitConverter_lengthMassTemperatureDataTime() {
+        val tempRes = TerminalParser.parse("= 100 c to f", sampleApps, defaultCommands).first() as TerminalResult.UnitConversionResult
+        assertEquals("212", tempRes.copyValue)
+        assertEquals("212 f", tempRes.formattedResult)
+
+        val reverseTemp = TerminalParser.parse("= 32 f in c", sampleApps, defaultCommands).first() as TerminalResult.UnitConversionResult
+        assertEquals("0", reverseTemp.copyValue)
+
+        val massRes = TerminalParser.parse("= 2.5 kg ke g", sampleApps, defaultCommands).first() as TerminalResult.UnitConversionResult
+        assertEquals("2500", massRes.copyValue)
+
+        val dataRes = TerminalParser.parse("= 1 gb to mb", sampleApps, defaultCommands).first() as TerminalResult.UnitConversionResult
+        assertEquals("1024", dataRes.copyValue)
+
+        val timeRes = TerminalParser.parse("= 2 jam ke menit", sampleApps, defaultCommands).first() as TerminalResult.UnitConversionResult
+        assertEquals("120", timeRes.copyValue)
+
+        val lengthRes = TerminalParser.parse("= 100 cm to m", sampleApps, defaultCommands).first() as TerminalResult.UnitConversionResult
+        assertEquals("1", lengthRes.copyValue)
+
+        assertNull(UnitConverter.tryConvert("10 kg to km"))
+    }
+
+    @Test
+    fun universalSearch_systemSettingsShortcuts() {
+        val wifiResults = TerminalParser.parse("wifi", sampleApps, defaultCommands)
+            .filterIsInstance<TerminalResult.SystemSettingAction>()
+        assertTrue(wifiResults.any { it.setting.id == "wifi" })
+
+        val btResults = TerminalParser.parse("bluetooth", sampleApps, defaultCommands)
+            .filterIsInstance<TerminalResult.SystemSettingAction>()
+        assertTrue(btResults.any { it.setting.id == "bluetooth" })
+
+        val batteryResults = TerminalParser.parse("baterai", sampleApps, defaultCommands)
+            .filterIsInstance<TerminalResult.SystemSettingAction>()
+        assertTrue(batteryResults.any { it.setting.id == "battery" })
+
+        assertTrue(SystemSettingsCatalog.match("a").isEmpty())
     }
 
     @Test

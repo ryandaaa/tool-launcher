@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,8 +30,9 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.launcher.app.R
+import com.launcher.app.data.prefs.BentoThemeStyle
+import com.launcher.app.data.prefs.BentoTileIds
 import com.launcher.app.domain.MathResult
 import com.launcher.app.domain.TerminalAppItem
 import com.launcher.app.domain.TerminalCommand
@@ -55,29 +57,36 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * Pane 2: Quick Prefix Terminal (100ms debounce) + Super-Asymmetric 6-Tile 15%-Tint Bento Grid when idle.
+ * Pane 2: Universal Quick Prefix Terminal (100ms debounce, Unit Converter, System Settings Search)
+ * + Modular Asymmetric Bento Grid (supports Theme Styles, Bento Editor order/visibility, & Live Android AppWidget).
  */
 class TerminalPaneView(
     context: Context,
     private val fonts: LauncherFonts,
     private val iconCache: IconCache,
     private val uiScope: CoroutineScope,
-    private val onExecuteResult: (TerminalResult) -> Unit,
-    private val onSaveQuickNote: (String) -> Unit,
+    private val onExecuteResult: (TerminalResult, String) -> Unit,
+    private val onEditQuickNoteRequest: () -> Unit,
     private val onCopyCalcText: (String) -> Unit,
+    private val onPickAndroidWidget: () -> Unit,
     private val onOpenCommandManager: () -> Unit,
     private val onOpenSettings: () -> Unit
 ) : LinearLayout(context) {
 
     private var palette: AdaptivePalette = AdaptivePalette.DefaultDark
+    private var bentoThemeStyle: BentoThemeStyle = BentoThemeStyle.SOLID_PASTEL
     private var fontScale: Float = 1.0f
     private var apps: List<TerminalAppItem> = emptyList()
     private var commands: List<TerminalCommand> = emptyList()
     private var currentResults: List<TerminalResult> = emptyList()
     private var quickNoteText: String = ""
     private var lastCalcResultText: String = ""
+    private var bentoOrder: List<String> = BentoTileIds.DEFAULT_ORDER
+    private var disabledBentoTiles: Set<String> = emptySet()
     private var isPaneActive: Boolean = false
     private var parseJob: Job? = null
+    private var navBarBottomPx = 0
+    private var hostedWidgetView: View? = null
 
     private val promptSign: TextView
     private val inputField: EditText
@@ -92,32 +101,27 @@ class TerminalPaneView(
     private val chipsRecycler: RecyclerView
     private val chipsAdapter: ChipsAdapter
 
-    // Bento Tile references
-    private lateinit var tileBattery: LinearLayout
-    private lateinit var batteryPctTv: TextView
-    private lateinit var batterySubTv: TextView
+    // Live cached stats updated off-thread
+    private var cachedBatteryPct = -1
+    private var cachedCharging = false
+    private var cachedTempC = 0
+    private var cachedAvailGb = 0.0
+    private var cachedTotalGb = 4.0
+    private var cachedFreeGb = 0.0
+    private var cachedDayFrac = 0.5f
 
-    private lateinit var tileMemory: LinearLayout
-    private lateinit var ramLabelTv: TextView
-    private lateinit var ramValTv: TextView
-    private lateinit var ramTotalTv: TextView
-    private lateinit var storageTv: TextView
-
-    private lateinit var tileTopApps: LinearLayout
+    private var batteryPctTv: TextView? = null
+    private var batterySubTv: TextView? = null
+    private var ramValTv: TextView? = null
+    private var ramTotalTv: TextView? = null
+    private var storageTv: TextView? = null
+    private var noteBodyTv: TextView? = null
+    private var dayProgressTv: TextView? = null
+    private var dayBarFill: View? = null
+    private var dayBarTrack: View? = null
+    private var lastCalcTv: TextView? = null
+    private var lastCalcIcon: ImageView? = null
     private val topAppIcons = mutableListOf<ImageView>()
-
-    private lateinit var tileNote: LinearLayout
-    private lateinit var noteHeaderTv: TextView
-    private lateinit var noteBodyTv: TextView
-
-    private lateinit var tileDayProgress: LinearLayout
-    private lateinit var dayProgressTv: TextView
-    private lateinit var dayBarTrack: View
-    private lateinit var dayBarFill: View
-
-    private lateinit var tileLastCalc: LinearLayout
-    private lateinit var lastCalcTv: TextView
-    private lateinit var lastCalcIcon: ImageView
 
     init {
         orientation = VERTICAL
@@ -144,7 +148,7 @@ class TerminalPaneView(
             background = null
             typeface = fonts.monoBold
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            hint = "cari app, g kueri, = hitung"
+            hint = "app, g kueri, wifi, = 10 km to mi"
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_GO
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
@@ -189,8 +193,11 @@ class TerminalPaneView(
         }
         addView(promptUnderline)
 
-        // Super-Asymmetric 6-Tile 15%-Tint Bento Grid (shown when prompt is empty)
-        bentoRoot = buildAsymmetricBentoGrid()
+        bentoRoot = LinearLayout(context).apply {
+            orientation = VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            setPadding(0, context.dp(2), 0, context.dp(14))
+        }
         bentoScroll = ScrollView(context).apply {
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
@@ -199,7 +206,6 @@ class TerminalPaneView(
         }
         addView(bentoScroll)
 
-        // Results RecyclerView (shown only when user types in prompt)
         resultsAdapter = ResultsAdapter()
         resultsRecycler = RecyclerView(context).apply {
             layoutManager = LinearLayoutManager(context)
@@ -250,33 +256,147 @@ class TerminalPaneView(
             } else false
         }
 
-        applyTheme(palette, fontScale)
+        applyTheme(palette, fontScale, bentoThemeStyle)
+        rebuildBentoGrid()
         refreshBentoStats()
     }
 
-    private fun buildAsymmetricBentoGrid(): LinearLayout {
-        val gap = context.dp(10)
-        val container = LinearLayout(context).apply {
-            orientation = VERTICAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            setPadding(0, context.dp(2), 0, context.dp(12))
-        }
+    fun setHostedAndroidWidget(widgetView: View?) {
+        (hostedWidgetView?.parent as? ViewGroup)?.removeView(hostedWidgetView)
+        hostedWidgetView = widgetView
+        rebuildBentoGrid()
+    }
 
-        // ROW 1: Battery Hero (60% width) + RAM & Storage (40% width), height 156dp
-        val row1 = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(156)).apply {
-                bottomMargin = gap
+    fun updateBentoLayoutConfig(order: List<String>, disabled: Set<String>) {
+        if (bentoOrder == order && disabledBentoTiles == disabled) return
+        bentoOrder = order
+        disabledBentoTiles = disabled
+        rebuildBentoGrid()
+    }
+
+    private fun styledTileDrawable(pastelHex: String): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = context.dp(18).toFloat()
+        when (bentoThemeStyle) {
+            BentoThemeStyle.SOLID_PASTEL -> setColor(Color.parseColor(pastelHex))
+            BentoThemeStyle.MONOCHROME -> {
+                val base = if (palette.isDarkWallpaper) Color.parseColor("#1E2430") else Color.parseColor("#E2E8F0")
+                setColor(base)
+            }
+            BentoThemeStyle.TRANSLUCENT -> {
+                val c = Color.parseColor(pastelHex)
+                setColor(c.withAlpha(0.16f))
+                setStroke(context.dp(1), c.withAlpha(0.32f))
             }
         }
+    }
 
-        tileBattery = LinearLayout(context).apply {
+    private fun inkPrimary(): Int = when (bentoThemeStyle) {
+        BentoThemeStyle.SOLID_PASTEL -> Color.parseColor("#0F172A")
+        BentoThemeStyle.MONOCHROME -> palette.onSurfacePrimary
+        BentoThemeStyle.TRANSLUCENT -> palette.onSurfacePrimary
+    }
+
+    private fun inkSecondary(): Int = when (bentoThemeStyle) {
+        BentoThemeStyle.SOLID_PASTEL -> Color.parseColor("#1E293B")
+        BentoThemeStyle.MONOCHROME -> palette.onSurfaceSecondary
+        BentoThemeStyle.TRANSLUCENT -> palette.onSurfaceSecondary
+    }
+
+    private fun rebuildBentoGrid() {
+        (hostedWidgetView?.parent as? ViewGroup)?.removeView(hostedWidgetView)
+        bentoRoot.removeAllViews()
+        topAppIcons.clear()
+        batteryPctTv = null; batterySubTv = null
+        ramValTv = null; ramTotalTv = null; storageTv = null
+        noteBodyTv = null; dayProgressTv = null; dayBarFill = null; dayBarTrack = null
+        lastCalcTv = null; lastCalcIcon = null
+
+        val gap = context.dp(10)
+        val activeIds = bentoOrder.filter { !disabledBentoTiles.contains(it) }
+
+        // Pair tiles into super-asymmetric rows; ANDROID_WIDGET always gets a full-width slot when enabled
+        val pairedPool = activeIds.filter { it != BentoTileIds.ANDROID_WIDGET }
+        val rowSpecs = listOf(
+            Triple(154, 1.55f, 1.0f),
+            Triple(138, 1.0f, 1.32f),
+            Triple(80, 1.75f, 1.0f)
+        )
+
+        var idx = 0
+        var rowIndex = 0
+        while (idx < pairedPool.size) {
+            val leftId = pairedPool[idx]
+            val rightId = pairedPool.getOrNull(idx + 1)
+            val (heightDp, w1, w2) = rowSpecs[rowIndex % rowSpecs.size]
+
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(heightDp)).apply {
+                    bottomMargin = gap
+                }
+            }
+            val leftView = buildTileView(leftId)
+            leftView.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, if (rightId != null) w1 else 1f).apply {
+                if (rightId != null) marginEnd = gap
+            }
+            row.addView(leftView)
+
+            if (rightId != null) {
+                val rightView = buildTileView(rightId)
+                rightView.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, w2)
+                row.addView(rightView)
+            }
+            bentoRoot.addView(row)
+            idx += 2
+            rowIndex++
+        }
+
+        // Full-width Android Native AppWidget Slot (if enabled)
+        if (BentoTileIds.ANDROID_WIDGET in activeIds) {
+            val widgetSlot = FrameLayout(context).apply {
+                background = styledTileDrawable("#9FC3E8")
+                setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+                layoutParams = LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    if (hostedWidgetView != null) context.dp(150) else context.dp(68)
+                )
+            }
+            val hw = hostedWidgetView
+            if (hw != null) {
+                hw.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                widgetSlot.addView(hw)
+            } else {
+                val addTv = TextView(context).apply {
+                    text = "+ Pasang Widget Android Asli"
+                    typeface = fonts.semiBold
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(inkPrimary())
+                    gravity = Gravity.CENTER
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    setOnClickListener { onPickAndroidWidget() }
+                }
+                widgetSlot.addView(addTv)
+            }
+            bentoRoot.addView(widgetSlot)
+        }
+
+        bindCachedStatsToViews()
+        refreshTopAppsTile()
+    }
+
+    private fun buildTileView(tileId: String): View = when (tileId) {
+        BentoTileIds.BATTERY -> LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            setPadding(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.55f).apply {
-                marginEnd = gap
-            }
+            background = styledTileDrawable("#7CD4A6")
+            setPadding(context.dp(14), context.dp(14), context.dp(14), context.dp(14))
             setOnClickListener {
                 try {
                     context.startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -286,165 +406,132 @@ class TerminalPaneView(
                     } catch (_: Exception) {}
                 }
             }
+            batteryPctTv = TextView(context).apply {
+                typeface = fonts.bold
+                fontFeatureSettings = "tnum"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f * fontScale)
+                setTextColor(inkPrimary())
+            }.also { addView(it) }
+            batterySubTv = TextView(context).apply {
+                typeface = fonts.medium
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * fontScale)
+                setTextColor(inkSecondary())
+                setPadding(0, context.dp(4), 0, 0)
+            }.also { addView(it) }
         }
-        batteryPctTv = TextView(context).apply {
-            text = "--%"
-            typeface = fonts.bold
-            fontFeatureSettings = "tnum"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 42f)
-        }
-        batterySubTv = TextView(context).apply {
-            text = "Baterai"
-            typeface = fonts.medium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, context.dp(4), 0, 0)
-        }
-        tileBattery.addView(batteryPctTv)
-        tileBattery.addView(batterySubTv)
 
-        tileMemory = LinearLayout(context).apply {
+        BentoTileIds.MEMORY -> LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            setPadding(context.dp(12), context.dp(14), context.dp(12), context.dp(14))
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.0f)
-        }
-        ramLabelTv = TextView(context).apply {
-            text = "RAM BEBAS"
-            typeface = fonts.semiBold
-            letterSpacing = 0.06f
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        }
-        ramValTv = TextView(context).apply {
-            text = "-- GB"
-            typeface = fonts.bold
-            fontFeatureSettings = "tnum"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setPadding(0, context.dp(4), 0, 0)
-        }
-        ramTotalTv = TextView(context).apply {
-            text = "/ 4 GB"
-            typeface = fonts.regular
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        }
-        storageTv = TextView(context).apply {
-            text = "-- GB bebas"
-            typeface = fonts.medium
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(0, context.dp(14), 0, 0)
-        }
-        tileMemory.addView(ramLabelTv)
-        tileMemory.addView(ramValTv)
-        tileMemory.addView(ramTotalTv)
-        tileMemory.addView(storageTv)
-
-        row1.addView(tileBattery)
-        row1.addView(tileMemory)
-        container.addView(row1)
-
-        // ROW 2: Top 4 Frequent Apps 2x2 (44% width) + Quick Scratchpad Note (56% width), height 138dp
-        val row2 = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(138)).apply {
-                bottomMargin = gap
-            }
-        }
-
-        tileTopApps = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
+            background = styledTileDrawable("#9FC3E8")
             setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.0f).apply {
-                marginEnd = gap
-            }
-        }
-        topAppIcons.clear()
-        for (r in 0..1) {
-            val iconRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f)
-            }
-            for (c in 0..1) {
-                val iv = ImageView(context).apply {
-                    layoutParams = LayoutParams(context.dp(38), context.dp(38)).apply {
-                        marginStart = context.dp(8)
-                        marginEnd = context.dp(8)
-                    }
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    applyBorderlessRipple()
-                }
-                topAppIcons.add(iv)
-                iconRow.addView(iv)
-            }
-            tileTopApps.addView(iconRow)
+            addView(TextView(context).apply {
+                text = "RAM BEBAS"
+                typeface = fonts.semiBold
+                letterSpacing = 0.06f
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(inkSecondary())
+            })
+            ramValTv = TextView(context).apply {
+                typeface = fonts.bold
+                fontFeatureSettings = "tnum"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19.5f * fontScale)
+                setTextColor(inkPrimary())
+                setPadding(0, context.dp(4), 0, 0)
+            }.also { addView(it) }
+            ramTotalTv = TextView(context).apply {
+                typeface = fonts.regular
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(inkSecondary())
+            }.also { addView(it) }
+            storageTv = TextView(context).apply {
+                typeface = fonts.medium
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(inkSecondary())
+                setPadding(0, context.dp(10), 0, 0)
+            }.also { addView(it) }
         }
 
-        tileNote = LinearLayout(context).apply {
+        BentoTileIds.TOP_APPS -> LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(14))
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.32f)
-            setOnClickListener { openQuickNoteDialog() }
-        }
-        noteHeaderTv = TextView(context).apply {
-            text = "Catatan"
-            typeface = fonts.bold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-        }
-        noteBodyTv = TextView(context).apply {
-            text = "Ketuk untuk catat cepat..."
-            typeface = fonts.regular
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            maxLines = 4
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, context.dp(6), 0, 0)
-        }
-        tileNote.addView(noteHeaderTv)
-        tileNote.addView(noteBodyTv)
-
-        row2.addView(tileTopApps)
-        row2.addView(tileNote)
-        container.addView(row2)
-
-        // ROW 3: Day Progress Strip (64% width) + Last Calc Result (36% width), height 78dp
-        val row3 = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(78))
+            gravity = Gravity.CENTER
+            background = styledTileDrawable("#C3A3EA")
+            setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+            for (r in 0..1) {
+                val iconRow = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f)
+                }
+                for (c in 0..1) {
+                    val iv = ImageView(context).apply {
+                        layoutParams = LayoutParams(context.dp(36), context.dp(36)).apply {
+                            marginStart = context.dp(7)
+                            marginEnd = context.dp(7)
+                        }
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        applyBorderlessRipple()
+                    }
+                    topAppIcons.add(iv)
+                    iconRow.addView(iv)
+                }
+                addView(iconRow)
+            }
         }
 
-        tileDayProgress = LinearLayout(context).apply {
+        BentoTileIds.NOTE -> LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = styledTileDrawable("#E7BE73")
+            setPadding(context.dp(15), context.dp(13), context.dp(15), context.dp(13))
+            setOnClickListener { onEditQuickNoteRequest() }
+            addView(TextView(context).apply {
+                text = "Catatan"
+                typeface = fonts.bold
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f * fontScale)
+                setTextColor(inkPrimary())
+            })
+            noteBodyTv = TextView(context).apply {
+                text = quickNoteText.ifBlank { "Ketuk untuk catat cepat..." }
+                typeface = fonts.regular
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f * fontScale)
+                setTextColor(inkSecondary())
+                maxLines = 4
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, context.dp(5), 0, 0)
+            }.also { addView(it) }
+        }
+
+        BentoTileIds.DAY_PROGRESS -> LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(12))
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.75f).apply {
-                marginEnd = gap
+            background = styledTileDrawable("#E08986")
+            setPadding(context.dp(15), context.dp(12), context.dp(15), context.dp(12))
+            dayProgressTv = TextView(context).apply {
+                typeface = fonts.semiBold
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * fontScale)
+                setTextColor(inkPrimary())
+                setPadding(0, 0, 0, context.dp(8))
+            }.also { addView(it) }
+            val bar = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(5))
             }
+            dayBarFill = View(context).apply {
+                setBackgroundColor(inkPrimary())
+                layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, cachedDayFrac)
+            }.also { bar.addView(it) }
+            dayBarTrack = View(context).apply {
+                setBackgroundColor(inkPrimary().withAlpha(0.22f))
+                layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f - cachedDayFrac)
+            }.also { bar.addView(it) }
+            addView(bar)
         }
-        dayProgressTv = TextView(context).apply {
-            text = "Hari ini · 0%"
-            typeface = fonts.semiBold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, 0, 0, context.dp(8))
-        }
-        val barContainer = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(5))
-        }
-        dayBarFill = View(context).apply {
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 0.5f)
-        }
-        dayBarTrack = View(context).apply {
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 0.5f)
-        }
-        barContainer.addView(dayBarFill)
-        barContainer.addView(dayBarTrack)
-        tileDayProgress.addView(dayProgressTv)
-        tileDayProgress.addView(barContainer)
 
-        tileLastCalc = LinearLayout(context).apply {
+        else -> LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
+            background = styledTileDrawable("#85D4D0")
             setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.0f)
             setOnClickListener {
                 if (lastCalcResultText.isNotBlank()) {
                     onCopyCalcText(lastCalcResultText)
@@ -454,60 +541,40 @@ class TerminalPaneView(
                     inputField.showKeyboard()
                 }
             }
-        }
-        lastCalcTv = TextView(context).apply {
-            text = "= 0"
-            typeface = fonts.monoBold
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        lastCalcIcon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_copy)
-            layoutParams = LayoutParams(context.dp(15), context.dp(15)).apply {
-                marginStart = context.dp(6)
-            }
-        }
-        tileLastCalc.addView(lastCalcTv)
-        tileLastCalc.addView(lastCalcIcon)
-
-        row3.addView(tileDayProgress)
-        row3.addView(tileLastCalc)
-        container.addView(row3)
-
-        return container
-    }
-
-    private fun bentoTileDrawable(solidPastelHex: String): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = context.dp(18).toFloat()
-            setColor(Color.parseColor(solidPastelHex))
+            lastCalcTv = TextView(context).apply {
+                text = if (lastCalcResultText.isNotBlank()) "= $lastCalcResultText" else "= hitung"
+                typeface = fonts.monoBold
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(inkPrimary())
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }.also { addView(it) }
+            lastCalcIcon = ImageView(context).apply {
+                setImageResource(R.drawable.ic_copy)
+                setColorFilter(inkPrimary())
+                isVisible = lastCalcResultText.isNotBlank()
+                layoutParams = LayoutParams(context.dp(15), context.dp(15)).apply {
+                    marginStart = context.dp(6)
+                }
+            }.also { addView(it) }
         }
     }
 
-    private fun openQuickNoteDialog() {
-        val input = EditText(context).apply {
-            setText(quickNoteText)
-            hint = "Tulis catatan cepat (nomor resi, to-do, dll)..."
-            minLines = 3
-            setPadding(context.dp(20), context.dp(14), context.dp(20), context.dp(14))
+    private fun bindCachedStatsToViews() {
+        batteryPctTv?.text = if (cachedBatteryPct >= 0) "$cachedBatteryPct%" else "--%"
+        batterySubTv?.text = buildString {
+            append(if (cachedCharging) "Mengisi" else "Baterai")
+            if (cachedTempC > 0) append(" · ${cachedTempC}°C")
         }
-        MaterialAlertDialogBuilder(context)
-            .setTitle("Catatan Kilat")
-            .setView(input)
-            .setPositiveButton("Simpan") { _, _ ->
-                val text = input.text.toString().trim()
-                onSaveQuickNote(text)
-            }
-            .setNeutralButton("Hapus") { _, _ ->
-                onSaveQuickNote("")
-            }
-            .setNegativeButton("Batal", null)
-            .show()
+        ramValTv?.text = String.format(Locale.US, "%.1f GB", cachedAvailGb)
+        ramTotalTv?.text = String.format(Locale.US, "/ %.0f GB", cachedTotalGb)
+        storageTv?.text = String.format(Locale.US, "%.0f GB bebas", cachedFreeGb)
+        val dayPct = (cachedDayFrac * 100).toInt()
+        dayProgressTv?.text = "Hari ini · $dayPct%"
+        (dayBarFill?.layoutParams as? LayoutParams)?.weight = cachedDayFrac
+        (dayBarTrack?.layoutParams as? LayoutParams)?.weight = 1f - cachedDayFrac
+        dayBarFill?.requestLayout()
     }
-
-    private var navBarBottomPx = 0
 
     fun applySystemInsets(top: Int, navBottom: Int) {
         navBarBottomPx = navBottom
@@ -520,9 +587,10 @@ class TerminalPaneView(
         chipsRecycler.translationY = -shift
     }
 
-    fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float) {
+    fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float, newBentoStyle: BentoThemeStyle) {
         palette = newPalette
         fontScale = newFontScale
+        bentoThemeStyle = newBentoStyle
 
         promptSign.setTextColor(palette.onSurfacePrimary)
         inputField.setTextColor(palette.onSurfacePrimary)
@@ -532,30 +600,7 @@ class TerminalPaneView(
         settingsBtn.setColorFilter(palette.onSurfaceSecondary)
         promptUnderline.setBackgroundColor(palette.hairlineColor)
 
-        // 100% opaque Solid Pastel Bento tiles (zero alpha blending overdraw, crisp dark ink)
-        tileBattery.background = bentoTileDrawable("#7CD4A6")     // Emerald Mint Pastel
-        tileMemory.background = bentoTileDrawable("#9FC3E8")      // Sky Blue Pastel
-        tileTopApps.background = bentoTileDrawable("#C3A3EA")     // Lavender Violet Pastel
-        tileNote.background = bentoTileDrawable("#E7BE73")        // Warm Amber Pastel
-        tileDayProgress.background = bentoTileDrawable("#E08986") // Rose Coral Pastel
-        tileLastCalc.background = bentoTileDrawable("#85D4D0")    // Teal Cyan Pastel
-
-        val inkPrimary = Color.parseColor("#0F172A")
-        val inkSecondary = Color.parseColor("#1E293B")
-        batteryPctTv.setTextColor(inkPrimary)
-        batterySubTv.setTextColor(inkSecondary)
-        ramLabelTv.setTextColor(inkSecondary)
-        ramValTv.setTextColor(inkPrimary)
-        ramTotalTv.setTextColor(inkSecondary)
-        storageTv.setTextColor(inkSecondary)
-        noteHeaderTv.setTextColor(inkPrimary)
-        noteBodyTv.setTextColor(inkSecondary)
-        dayProgressTv.setTextColor(inkPrimary)
-        dayBarFill.setBackgroundColor(inkPrimary)
-        dayBarTrack.setBackgroundColor(inkPrimary.withAlpha(0.22f))
-        lastCalcTv.setTextColor(inkPrimary)
-        lastCalcIcon.setColorFilter(inkPrimary)
-
+        rebuildBentoGrid()
         if (isPaneActive) {
             resultsAdapter.notifyDataSetChanged()
             chipsAdapter.notifyDataSetChanged()
@@ -565,9 +610,9 @@ class TerminalPaneView(
     fun updateBentoUserContent(note: String, lastCalc: String) {
         quickNoteText = note
         lastCalcResultText = lastCalc
-        noteBodyTv.text = note.ifBlank { "Ketuk untuk catat cepat..." }
-        lastCalcTv.text = if (lastCalc.isNotBlank()) "= $lastCalc" else "= hitung"
-        lastCalcIcon.isVisible = lastCalc.isNotBlank()
+        noteBodyTv?.text = note.ifBlank { "Ketuk untuk catat cepat..." }
+        lastCalcTv?.text = if (lastCalc.isNotBlank()) "= $lastCalc" else "= hitung"
+        lastCalcIcon?.isVisible = lastCalc.isNotBlank()
     }
 
     fun updateData(newApps: List<TerminalAppItem>, newCommands: List<TerminalCommand>) {
@@ -586,6 +631,7 @@ class TerminalPaneView(
     }
 
     private fun refreshTopAppsTile() {
+        if (topAppIcons.isEmpty()) return
         val top4 = apps
             .sortedWith(compareByDescending<TerminalAppItem> { it.launchCount }.thenBy { it.label.lowercase() })
             .take(4)
@@ -606,7 +652,7 @@ class TerminalPaneView(
                     }
                 }
                 iv.setOnClickListener {
-                    onExecuteResult(TerminalResult.AppLaunchAction(app, app.launchCount))
+                    onExecuteResult(TerminalResult.AppLaunchAction(app, app.launchCount), app.label)
                 }
             }
         }
@@ -614,61 +660,32 @@ class TerminalPaneView(
 
     fun refreshBentoStats() {
         uiScope.launch {
-            val snapshot = withContext(Dispatchers.IO) {
-                var pct = -1
-                var isCharging = false
-                var tempC = 0
+            withContext(Dispatchers.IO) {
                 try {
                     val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                     val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
                     val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-                    pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+                    cachedBatteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
                     val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-                    isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-                    tempC = (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10
+                    cachedCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                    cachedTempC = (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10
                 } catch (_: Exception) {}
 
-                var availGb = 0.0
-                var totalGb = 4.0
-                var freeGb = 0.0
                 try {
                     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                     val memInfo = ActivityManager.MemoryInfo()
                     am.getMemoryInfo(memInfo)
-                    availGb = memInfo.availMem / (1024.0 * 1024.0 * 1024.0)
-                    totalGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+                    cachedAvailGb = memInfo.availMem / (1024.0 * 1024.0 * 1024.0)
+                    cachedTotalGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
                     val stat = StatFs(Environment.getDataDirectory().path)
-                    freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
+                    cachedFreeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
                 } catch (_: Exception) {}
 
                 val cal = Calendar.getInstance()
                 val minsPassed = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-                val frac = (minsPassed / 1440f).coerceIn(0.01f, 0.99f)
-                arrayOf(pct, isCharging, tempC, availGb, totalGb, freeGb, frac)
+                cachedDayFrac = (minsPassed / 1440f).coerceIn(0.01f, 0.99f)
             }
-
-            val pct = snapshot[0] as Int
-            val isCharging = snapshot[1] as Boolean
-            val tempC = snapshot[2] as Int
-            val availGb = snapshot[3] as Double
-            val totalGb = snapshot[4] as Double
-            val freeGb = snapshot[5] as Double
-            val frac = snapshot[6] as Float
-
-            batteryPctTv.text = if (pct >= 0) "$pct%" else "--%"
-            batterySubTv.text = buildString {
-                append(if (isCharging) "Mengisi" else "Baterai")
-                if (tempC > 0) append(" · ${tempC}°C")
-            }
-            ramValTv.text = String.format(Locale.US, "%.1f GB", availGb)
-            ramTotalTv.text = String.format(Locale.US, "/ %.0f GB", totalGb)
-            storageTv.text = String.format(Locale.US, "%.0f GB bebas", freeGb)
-
-            val dayPct = (frac * 100).toInt()
-            dayProgressTv.text = "Hari ini · $dayPct%"
-            (dayBarFill.layoutParams as LayoutParams).weight = frac
-            (dayBarTrack.layoutParams as LayoutParams).weight = 1f - frac
-            dayBarFill.requestLayout()
+            bindCachedStatsToViews()
         }
     }
 
@@ -708,8 +725,9 @@ class TerminalPaneView(
     }
 
     private fun executeAndMaybeClear(result: TerminalResult) {
-        onExecuteResult(result)
-        if (result !is TerminalResult.CalculatorResult) {
+        val rawQuery = inputField.text.toString().trim()
+        onExecuteResult(result, rawQuery)
+        if (result !is TerminalResult.CalculatorResult && result !is TerminalResult.UnitConversionResult) {
             inputField.setText("")
             inputField.hideKeyboard()
         }
@@ -786,6 +804,21 @@ class TerminalPaneView(
                 boundAppKey = ""
 
                 when (result) {
+                    is TerminalResult.UnitConversionResult -> {
+                        primaryTv.typeface = fonts.bold
+                        primaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f * fontScale)
+                        primaryTv.text = "= ${result.formattedResult}"
+                        primaryTv.setTextColor(palette.accentColor)
+                        secondaryTv.isVisible = true
+                        secondaryTv.text = "Konversi satuan · ketuk untuk salin"
+                        secondaryTv.typeface = fonts.regular
+                        secondaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * fontScale)
+                        secondaryTv.setTextColor(palette.onSurfaceSecondary)
+                        trailingIcon.isVisible = true
+                        trailingIcon.setImageResource(R.drawable.ic_copy)
+                        trailingIcon.setColorFilter(palette.accentColor)
+                    }
+
                     is TerminalResult.CalculatorResult -> {
                         primaryTv.typeface = fonts.bold
                         primaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f * fontScale)
@@ -803,11 +836,11 @@ class TerminalPaneView(
                                 trailingIcon.setColorFilter(palette.accentColor)
                             }
                             is MathResult.Incomplete -> {
-                                primaryTv.text = "Ketik ekspresi matematika..."
+                                primaryTv.text = "Ketik angka atau konversi satuan..."
                                 primaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f * fontScale)
                                 primaryTv.setTextColor(palette.onSurfaceSecondary)
                                 secondaryTv.isVisible = true
-                                secondaryTv.text = "Contoh: = 150000 * 12% atau = (10 + 5) * 2"
+                                secondaryTv.text = "Contoh: = 150000 * 12% atau = 10 km to mi"
                                 secondaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * fontScale)
                                 secondaryTv.setTextColor(palette.onSurfaceSecondary.withAlpha(0.75f))
                             }
@@ -826,6 +859,21 @@ class TerminalPaneView(
                         primaryTv.setTextColor(palette.accentColor)
                     }
 
+                    is TerminalResult.SystemSettingAction -> {
+                        iconView.isVisible = true
+                        iconView.setImageResource(R.drawable.ic_settings)
+                        iconView.setColorFilter(palette.accentColor)
+                        primaryTv.typeface = fonts.semiBold
+                        primaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * fontScale)
+                        primaryTv.text = result.setting.title
+                        primaryTv.setTextColor(palette.onSurfacePrimary)
+                        secondaryTv.isVisible = true
+                        secondaryTv.text = "Pengaturan · ${result.setting.subtitle}"
+                        secondaryTv.typeface = fonts.regular
+                        secondaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * fontScale)
+                        secondaryTv.setTextColor(palette.onSurfaceSecondary)
+                    }
+
                     is TerminalResult.AppLaunchAction -> bindAppRow(result.app, isPrimary, isInfoMode = false)
                     is TerminalResult.AppInfoAction -> bindAppRow(result.app, isPrimary, isInfoMode = true)
                 }
@@ -835,6 +883,7 @@ class TerminalPaneView(
                 val key = "${app.packageName}/${app.activityName}"
                 boundAppKey = key
                 iconView.isVisible = true
+                iconView.clearColorFilter()
                 val cached = iconCache.getCached(app.packageName, app.activityName)
                 if (cached != null) {
                     iconView.setImageBitmap(cached)
@@ -871,6 +920,10 @@ class TerminalPaneView(
                 a.app.packageName == b.app.packageName && a.app.activityName == b.app.activityName
             a is TerminalResult.WebCommandAction && b is TerminalResult.WebCommandAction ->
                 a.command.prefix == b.command.prefix && a.rawQuery == b.rawQuery
+            a is TerminalResult.SystemSettingAction && b is TerminalResult.SystemSettingAction ->
+                a.setting.id == b.setting.id
+            a is TerminalResult.UnitConversionResult && b is TerminalResult.UnitConversionResult ->
+                a.expression == b.expression
             a is TerminalResult.CalculatorResult && b is TerminalResult.CalculatorResult -> true
             else -> false
         }

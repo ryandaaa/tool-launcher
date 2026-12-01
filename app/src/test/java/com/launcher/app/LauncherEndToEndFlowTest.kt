@@ -1,12 +1,16 @@
 package com.launcher.app
 
-import android.graphics.Color
 import com.launcher.app.data.backup.BackupData
 import com.launcher.app.data.backup.BackupManager
+import com.launcher.app.data.local.AppOverrideEntity
 import com.launcher.app.data.local.CustomCommandEntity
+import com.launcher.app.data.local.LauncherDatabase
 import com.launcher.app.data.local.NotificationFilterRuleEntity
 import com.launcher.app.data.local.VipAppEntity
+import com.launcher.app.data.prefs.BentoThemeStyle
+import com.launcher.app.data.prefs.BentoTileIds
 import com.launcher.app.data.prefs.FontScalePreset
+import com.launcher.app.data.prefs.HomeClockAlignment
 import com.launcher.app.data.prefs.LauncherUserPreferences
 import com.launcher.app.domain.FilterableNotification
 import com.launcher.app.domain.NotificationBucket
@@ -23,8 +27,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * End-to-End cross-module integration test verifying the full 3-Pane Launcher pipeline:
- * Backup Export -> Restore -> Terminal Prefix & Fuzzy Ranking -> Notification Hub Filtering -> Adaptive Palette Contrast.
+ * End-to-End cross-module integration test verifying the full Tool Launcher v3.0.0 pipeline:
+ * Backup Export -> Restore -> Universal Terminal (Prefix, Unit Converter, Settings, Fuzzy Ranking) ->
+ * Notification Hub Filtering -> Room Migration v1->v2 Contract -> Bento & Theme Preferences -> Adaptive Palette.
  */
 class LauncherEndToEndFlowTest {
 
@@ -47,7 +52,9 @@ class LauncherEndToEndFlowTest {
                 autoFocusTerminalKeyboard = true,
                 glassOpacity = 0.65f,
                 showAppIconsOnHome = true,
-                fontScalePreset = FontScalePreset.COMFORTABLE
+                fontScalePreset = FontScalePreset.COMFORTABLE,
+                bentoThemeStyle = BentoThemeStyle.MONOCHROME,
+                homeClockAlignment = HomeClockAlignment.CENTER
             )
         )
 
@@ -94,5 +101,35 @@ class LauncherEndToEndFlowTest {
 
         val lightPalette = AdaptivePalette.fromArgbColors(0xFFF1F5F9.toInt(), 0xFFE2E8F0.toInt(), 0xFF0284C7.toInt(), true)
         assertFalse(lightPalette.isDarkWallpaper)
+    }
+
+    @Test
+    fun v3MigrationAndBentoPreferences_contractVerification() {
+        // Explicit Room Migration v1 -> v2 contract
+        assertEquals(1, LauncherDatabase.MIGRATION_1_2.startVersion)
+        assertEquals(2, LauncherDatabase.MIGRATION_1_2.endVersion)
+        assertTrue(LauncherDatabase.MIGRATION_1_2_SQL.contains("app_overrides"))
+        assertTrue(LauncherDatabase.MIGRATION_1_2_SQL.contains("packageName"))
+        assertTrue(LauncherDatabase.MIGRATION_1_2_SQL.contains("customLabel"))
+
+        // AppOverrideEntity model check
+        val override = AppOverrideEntity("com.whatsapp", "Chat Kerja")
+        assertEquals("com.whatsapp", override.packageName)
+        assertEquals("Chat Kerja", override.customLabel)
+
+        // Bento Grid tile catalog & default preferences
+        assertTrue(BentoTileIds.DEFAULT_ORDER.containsAll(listOf(
+            BentoTileIds.BATTERY,
+            BentoTileIds.MEMORY,
+            BentoTileIds.TOP_APPS,
+            BentoTileIds.NOTE,
+            BentoTileIds.DAY_PROGRESS,
+            BentoTileIds.LAST_CALC,
+            BentoTileIds.ANDROID_WIDGET
+        )))
+        val defaultPrefs = LauncherUserPreferences()
+        assertEquals(BentoThemeStyle.SOLID_PASTEL, defaultPrefs.bentoThemeStyle)
+        assertEquals(HomeClockAlignment.LEFT, defaultPrefs.homeClockAlignment)
+        assertEquals(-1, defaultPrefs.appWidgetId)
     }
 }

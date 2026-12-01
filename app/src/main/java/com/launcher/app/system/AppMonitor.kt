@@ -26,6 +26,12 @@ data class InstalledApp(
     val firstLetter: Char
 )
 
+data class AppShortcutItem(
+    val id: String,
+    val packageName: String,
+    val label: String
+)
+
 class AppMonitor(
     context: Context,
     private val onPackageRemovedHook: ((String) -> Unit)? = null
@@ -65,7 +71,7 @@ class AppMonitor(
         try {
             launcherApps.registerCallback(callback)
         } catch (_: Exception) {
-            // Safeguard if callback registration fails in restricted environments
+            // Safe fallback
         }
         refreshApps()
     }
@@ -104,6 +110,40 @@ class AppMonitor(
             .toList()
     }
 
+    suspend fun loadAppShortcuts(packageName: String): List<AppShortcutItem> = withContext(Dispatchers.IO) {
+        if (!launcherApps.hasShortcutHostPermission()) return@withContext emptyList()
+        try {
+            val query = LauncherApps.ShortcutQuery().apply {
+                setPackage(packageName)
+                setQueryFlags(
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                )
+            }
+            launcherApps.getShortcuts(query, Process.myUserHandle())
+                .orEmpty()
+                .filter { it.isEnabled }
+                .take(4)
+                .mapNotNull { info ->
+                    val label = (info.shortLabel ?: info.longLabel)?.toString()?.trim().orEmpty()
+                    if (label.isEmpty()) null
+                    else AppShortcutItem(id = info.id, packageName = packageName, label = label)
+                }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun launchShortcut(packageName: String, shortcutId: String): Boolean {
+        return try {
+            launcherApps.startShortcut(packageName, shortcutId, null, null, Process.myUserHandle())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun launchApp(packageName: String, activityName: String): Boolean {
         return try {
             val component = ComponentName(packageName, activityName)
@@ -125,23 +165,26 @@ class AppMonitor(
         }
     }
 
-    fun launchPackage(packageName: String): Boolean {
-        val match = _installedApps.value.firstOrNull { it.packageName == packageName }
-        return if (match != null) {
-            launchApp(match.packageName, match.activityName)
-        } else {
+    fun openSystemSetting(settingId: String) {
+        val intent = when (settingId) {
+            "wifi" -> Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+            "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            "battery" -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+            "display" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            "sound" -> Intent(Settings.Panel.ACTION_VOLUME)
+            "storage" -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+            "apps" -> Intent(Settings.ACTION_APPLICATION_SETTINGS)
+            "notifications" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "home" -> Intent(Settings.ACTION_HOME_SETTINGS)
+            "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> Intent(Settings.ACTION_SETTINGS)
+        }
+        try {
+            appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
             try {
-                val intent = appContext.packageManager.getLaunchIntentForPackage(packageName)
-                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (intent != null) {
-                    appContext.startActivity(intent)
-                    true
-                } else {
-                    false
-                }
-            } catch (_: Exception) {
-                false
-            }
+                appContext.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
         }
     }
 
@@ -152,9 +195,7 @@ class AppMonitor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
     }
 
     fun requestUninstall(packageName: String) {
@@ -175,9 +216,7 @@ class AppMonitor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
     }
 
     fun openClock() {
@@ -186,9 +225,7 @@ class AppMonitor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-        } catch (_: Exception) {
-            // Fallback silently if no clock app handles ACTION_SHOW_ALARMS
-        }
+        } catch (_: Exception) {}
     }
 
     fun openCalendar() {
@@ -198,16 +235,12 @@ class AppMonitor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-        } catch (_: Exception) {
-            // Fallback silently if no calendar app installed
-        }
+        } catch (_: Exception) {}
     }
 
     fun unregister() {
         try {
             launcherApps.unregisterCallback(callback)
-        } catch (_: Exception) {
-            // Safe no-op
-        }
+        } catch (_: Exception) {}
     }
 }

@@ -8,23 +8,21 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.launcher.app.BuildConfig
 import com.launcher.app.R
+import com.launcher.app.data.prefs.BentoThemeStyle
 import com.launcher.app.data.prefs.FontScalePreset
+import com.launcher.app.data.prefs.HomeClockAlignment
 import com.launcher.app.data.prefs.LauncherUserPreferences
 import com.launcher.app.system.AdaptivePalette
 import com.launcher.app.system.InstalledApp
+import com.launcher.app.ui.CustomSheetHost
 import com.launcher.app.ui.LauncherFonts
 import com.launcher.app.ui.applyBorderlessRipple
 import com.launcher.app.ui.applySelectableRipple
@@ -33,16 +31,22 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 120Hz In-Window Solid Settings Overlay (replaces laggy BottomSheetDialog separate Window).
- * Supports 1:1 swipe-down to close when scrolled to top.
+ * 120Hz In-Window Solid Settings Overlay using 100% custom flat selectors & toggles
+ * (zero stock Switch/RadioButton/AlertDialog, zero dots, zero side borders).
  */
 class SettingsOverlayView(
     context: Context,
     private val fonts: LauncherFonts,
+    private val sheetHost: CustomSheetHost,
     private val onSetShowIcons: (Boolean) -> Unit,
     private val onSetFontScale: (FontScalePreset) -> Unit,
+    private val onSetBentoTheme: (BentoThemeStyle) -> Unit,
+    private val onSetClockAlignment: (HomeClockAlignment) -> Unit,
     private val onSetAutoFocusKeyboard: (Boolean) -> Unit,
     private val onOpenAllApps: () -> Unit,
+    private val onOpenBentoEditor: () -> Unit,
+    private val onPickAndroidWidget: () -> Unit,
+    private val onRemoveAndroidWidget: () -> Unit,
     private val onUnhideApp: (String) -> Unit,
     private val onOpenCommands: () -> Unit,
     private val onOpenNotificationAccess: () -> Unit,
@@ -259,10 +263,15 @@ class SettingsOverlayView(
             setPadding(0, context.dp(18), 0, context.dp(6))
         }
 
-        fun divider() = View(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1))
-            setBackgroundColor(palette.hairlineColor)
+        fun fieldLabel(title: String) = TextView(context).apply {
+            text = title
+            typeface = fonts.medium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(palette.onSurfaceSecondary)
+            setPadding(0, context.dp(8), 0, context.dp(2))
         }
+
+        fun divider() = sheetHost.makeHairline()
 
         fun actionRow(title: String, subtitle: String, closeFirst: Boolean = true, onClick: () -> Unit) =
             LinearLayout(context).apply {
@@ -288,31 +297,37 @@ class SettingsOverlayView(
                 })
             }
 
-        // Home & Tampilan
-        contentCol.addView(sectionHeader("Home & Tampilan"))
-        contentCol.addView(MaterialSwitch(context).apply {
-            text = "Tampilkan ikon aplikasi di Home"
-            typeface = fonts.medium
-            setTextColor(palette.onSurfacePrimary)
-            isChecked = prefs.showAppIconsOnHome
-            setOnCheckedChangeListener { _, checked -> onSetShowIcons(checked) }
-        })
+        // 1. Home & Tema
+        contentCol.addView(sectionHeader("Home & Tema"))
+        contentCol.addView(sheetHost.makeToggleRow(
+            label = "Tampilkan ikon aplikasi di Home",
+            subtitle = "Matikan untuk gaya teks minimalis penuh",
+            initialValue = prefs.showAppIconsOnHome,
+            onChanged = onSetShowIcons
+        ))
+        contentCol.addView(divider())
 
-        val fontGroup = RadioGroup(context).apply {
-            orientation = HORIZONTAL
-            setPadding(0, context.dp(6), 0, context.dp(8))
-        }
-        FontScalePreset.entries.forEach { preset ->
-            fontGroup.addView(RadioButton(context).apply {
-                text = preset.label
-                typeface = fonts.medium
-                setTextColor(palette.onSurfacePrimary)
-                isChecked = prefs.fontScalePreset == preset
-                setPadding(0, 0, context.dp(14), 0)
-                setOnClickListener { onSetFontScale(preset) }
-            })
-        }
-        contentCol.addView(fontGroup)
+        contentCol.addView(fieldLabel("Gaya Tema Bento & Action Center"))
+        contentCol.addView(sheetHost.makeSegmentSelector(
+            options = BentoThemeStyle.entries.map { it.label },
+            selectedIndex = BentoThemeStyle.entries.indexOf(prefs.bentoThemeStyle).coerceAtLeast(0),
+            onSelected = { idx -> onSetBentoTheme(BentoThemeStyle.entries[idx]) }
+        ))
+
+        contentCol.addView(fieldLabel("Posisi Jam Home"))
+        contentCol.addView(sheetHost.makeSegmentSelector(
+            options = HomeClockAlignment.entries.map { it.label },
+            selectedIndex = HomeClockAlignment.entries.indexOf(prefs.homeClockAlignment).coerceAtLeast(0),
+            onSelected = { idx -> onSetClockAlignment(HomeClockAlignment.entries[idx]) }
+        ))
+
+        contentCol.addView(fieldLabel("Skala Ukuran Teks"))
+        contentCol.addView(sheetHost.makeSegmentSelector(
+            options = FontScalePreset.entries.map { it.label },
+            selectedIndex = FontScalePreset.entries.indexOf(prefs.fontScalePreset).coerceAtLeast(0),
+            onSelected = { idx -> onSetFontScale(FontScalePreset.entries[idx]) }
+        ))
+
         contentCol.addView(divider())
         contentCol.addView(actionRow("Kelola Aplikasi VIP ($vipCount/8)", "Buka All Apps lalu tekan lama aplikasi") {
             onOpenAllApps()
@@ -323,24 +338,42 @@ class SettingsOverlayView(
             "Tampilkan kembali aplikasi yang disembunyikan",
             closeFirst = false
         ) {
-            showHiddenAppsDialog()
+            showHiddenAppsSheet()
         })
 
-        // Terminal
-        contentCol.addView(sectionHeader("Quick Terminal"))
-        contentCol.addView(MaterialSwitch(context).apply {
-            text = "Auto-fokus keyboard saat geser ke Terminal"
-            typeface = fonts.medium
-            setTextColor(palette.onSurfacePrimary)
-            isChecked = prefs.autoFocusTerminalKeyboard
-            setOnCheckedChangeListener { _, checked -> onSetAutoFocusKeyboard(checked) }
+        // 2. Bento Grid & Widget Android
+        contentCol.addView(sectionHeader("Bento Grid & Widget"))
+        contentCol.addView(actionRow("Atur Isi & Urutan Bento Grid", "Aktifkan/nonaktifkan dan pindah posisi tile") {
+            onOpenBentoEditor()
         })
+        contentCol.addView(divider())
+        contentCol.addView(actionRow(
+            title = if (prefs.appWidgetId != -1) "Ganti Widget Android Asli" else "Pasang Widget Android Asli",
+            subtitle = "Tampilkan widget dari aplikasi lain di Pane 2"
+        ) {
+            onPickAndroidWidget()
+        })
+        if (prefs.appWidgetId != -1) {
+            contentCol.addView(divider())
+            contentCol.addView(actionRow("Hapus Widget Android Terpasang", "Kosongkan slot widget pihak ketiga") {
+                onRemoveAndroidWidget()
+            })
+        }
+
+        // 3. Quick Terminal
+        contentCol.addView(sectionHeader("Quick Terminal"))
+        contentCol.addView(sheetHost.makeToggleRow(
+            label = "Auto-fokus keyboard di Pane 2",
+            subtitle = "Buka keyboard otomatis saat geser ke Terminal",
+            initialValue = prefs.autoFocusTerminalKeyboard,
+            onChanged = onSetAutoFocusKeyboard
+        ))
         contentCol.addView(divider())
         contentCol.addView(actionRow("Kelola Custom Commands", "Tambah, edit, atau pin prefix pencarian") {
             onOpenCommands()
         })
 
-        // Notifikasi
+        // 4. Notifikasi
         contentCol.addView(sectionHeader("Notifikasi"))
         contentCol.addView(actionRow(
             "Akses Notifikasi (${if (isNotifConnected) "Connected" else "Permission Needed"})",
@@ -353,7 +386,7 @@ class SettingsOverlayView(
             onOpenFilterRules()
         })
 
-        // Backup & Sistem
+        // 5. Backup & Sistem
         contentCol.addView(sectionHeader("Backup & Sistem"))
         contentCol.addView(actionRow("Ekspor Backup JSON", "Simpan VIP, command, aturan filter, & preferensi") {
             onExportBackup()
@@ -376,50 +409,42 @@ class SettingsOverlayView(
         })
     }
 
-    private fun showHiddenAppsDialog() {
-        if (hiddenApps.isEmpty()) {
-            MaterialAlertDialogBuilder(context)
-                .setTitle("Aplikasi Tersembunyi")
-                .setMessage("Belum ada aplikasi yang disembunyikan. Tekan lama aplikasi di All Apps lalu pilih Sembunyikan Aplikasi.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-        val scroll = ScrollView(context)
-        val root = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(context.dp(20), context.dp(12), context.dp(20), context.dp(8))
-        }
-        val dlg = MaterialAlertDialogBuilder(context)
-            .setTitle("Aplikasi Tersembunyi (${hiddenApps.size})")
-            .setView(scroll)
-            .setNegativeButton("Tutup", null)
-            .create()
-
-        hiddenApps.forEach { app ->
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, context.dp(6), 0, context.dp(6))
+    private fun showHiddenAppsSheet() {
+        sheetHost.showCustomSheet(
+            title = "Aplikasi Tersembunyi (${hiddenApps.size})",
+            subtitle = if (hiddenApps.isEmpty()) "Tekan lama aplikasi di All Apps untuk menyembunyikan" else null
+        ) { container ->
+            if (hiddenApps.isEmpty()) {
+                container.addView(TextView(context).apply {
+                    text = "Belum ada aplikasi yang disembunyikan."
+                    typeface = fonts.regular
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(palette.onSurfaceSecondary)
+                    setPadding(0, context.dp(12), 0, context.dp(12))
+                })
+                return@showCustomSheet
             }
-            row.addView(TextView(context).apply {
-                text = app.label
-                typeface = fonts.medium
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            })
-            row.addView(Button(context).apply {
-                text = "Tampilkan"
-                isAllCaps = false
-                setOnClickListener {
-                    onUnhideApp(app.packageName)
-                    dlg.dismiss()
-                    closeAnimated()
+            hiddenApps.forEachIndexed { idx, app ->
+                val row = LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, context.dp(10), 0, context.dp(10))
                 }
-            })
-            root.addView(row)
+                row.addView(TextView(context).apply {
+                    text = app.label
+                    typeface = fonts.semiBold
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    setTextColor(palette.onSurfacePrimary)
+                    layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                })
+                row.addView(sheetHost.makeFlatButton("Tampilkan", isPrimary = false) {
+                    onUnhideApp(app.packageName)
+                    sheetHost.dismiss()
+                    closeAnimated()
+                })
+                container.addView(row)
+                if (idx < hiddenApps.lastIndex) container.addView(sheetHost.makeHairline())
+            }
         }
-        scroll.addView(root)
-        dlg.show()
     }
 }

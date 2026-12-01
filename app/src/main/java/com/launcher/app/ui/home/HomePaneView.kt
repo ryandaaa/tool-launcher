@@ -9,11 +9,11 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextClock
 import android.widget.TextView
 import androidx.core.view.isVisible
 import com.launcher.app.R
+import com.launcher.app.data.prefs.HomeClockAlignment
 import com.launcher.app.data.repository.VipAppDisplay
 import com.launcher.app.system.ActiveMediaState
 import com.launcher.app.system.AdaptivePalette
@@ -38,9 +38,7 @@ class HomePaneView(
     private val onDateClick: () -> Unit,
     private val onLaunchApp: (String, String) -> Unit,
     private val onOpenNotification: (LauncherNotification) -> Unit,
-    private val onMoveVip: (String, Boolean) -> Unit,
-    private val onRemoveVip: (String) -> Unit,
-    private val onOpenAppInfo: (String) -> Unit,
+    private val onVipLongPress: (VipAppDisplay, Int, Int) -> Unit,
     private val onOpenAllApps: () -> Unit,
     private val onMediaTogglePlayPause: () -> Unit,
     private val onMediaSkipNext: () -> Unit,
@@ -48,6 +46,7 @@ class HomePaneView(
 ) : FrameLayout(context) {
 
     private val rootColumn: LinearLayout
+    private val topHeader: LinearLayout
     private val clockView: TextClock
     private val dateView: TextView
     private val mediaRow: LinearLayout
@@ -63,6 +62,7 @@ class HomePaneView(
 
     private var currentPalette: AdaptivePalette = AdaptivePalette.DefaultDark
     private var currentFontScale: Float = 1.0f
+    private var currentClockAlignment: HomeClockAlignment = HomeClockAlignment.LEFT
     private var currentShowIcons: Boolean = true
     private var currentVips: List<VipAppDisplay> = emptyList()
     private var currentInboxByPkg: Map<String, List<LauncherNotification>> = emptyMap()
@@ -77,7 +77,7 @@ class HomePaneView(
             setPadding(context.dp(28), context.dp(20), context.dp(28), context.dp(34))
         }
 
-        val topHeader = LinearLayout(context).apply {
+        topHeader = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -210,7 +210,7 @@ class HomePaneView(
         rootColumn.addView(bottomZone)
         addView(rootColumn)
 
-        applyTheme(currentPalette, currentFontScale)
+        applyTheme(currentPalette, currentFontScale, currentClockAlignment)
     }
 
     fun applySystemInsets(top: Int, bottom: Int) {
@@ -228,10 +228,16 @@ class HomePaneView(
             .uppercase()
     }
 
-    fun applyTheme(palette: AdaptivePalette, fontScale: Float) {
-        if (currentPalette == palette && currentFontScale == fontScale && lastRenderSignature != 0) return
+    fun applyTheme(palette: AdaptivePalette, fontScale: Float, clockAlignment: HomeClockAlignment) {
+        if (currentPalette == palette && currentFontScale == fontScale && currentClockAlignment == clockAlignment && lastRenderSignature != 0) return
         currentPalette = palette
         currentFontScale = fontScale
+        currentClockAlignment = clockAlignment
+
+        val headerGravity = if (clockAlignment == HomeClockAlignment.CENTER) Gravity.CENTER_HORIZONTAL else Gravity.START
+        topHeader.gravity = headerGravity
+        clockView.gravity = headerGravity
+        dateView.gravity = headerGravity
 
         clockView.setTextColor(palette.onSurfacePrimary)
         clockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 62f * fontScale)
@@ -308,22 +314,8 @@ class HomePaneView(
                 setPadding(0, context.dp(6), 0, context.dp(6))
                 applySelectableRipple()
                 setOnClickListener { onLaunchApp(vip.packageName, vip.activityName) }
-                setOnLongClickListener { view ->
-                    val popup = PopupMenu(context, view)
-                    if (index > 0) popup.menu.add(0, 1, 0, "Pindah ke Atas")
-                    if (index < currentVips.lastIndex) popup.menu.add(0, 2, 1, "Pindah ke Bawah")
-                    popup.menu.add(0, 3, 2, "Hapus dari VIP")
-                    popup.menu.add(0, 4, 3, "Info Aplikasi")
-                    popup.setOnMenuItemClickListener { item ->
-                        when (item.itemId) {
-                            1 -> onMoveVip(vip.packageName, true)
-                            2 -> onMoveVip(vip.packageName, false)
-                            3 -> onRemoveVip(vip.packageName)
-                            4 -> onOpenAppInfo(vip.packageName)
-                        }
-                        true
-                    }
-                    popup.show()
+                setOnLongClickListener {
+                    onVipLongPress(vip, index, currentVips.size)
                     true
                 }
             }

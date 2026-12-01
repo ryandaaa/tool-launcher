@@ -3,10 +3,14 @@ package com.launcher.app.ui.notifications
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.os.BatteryManager
+import android.provider.AlarmClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.text.format.DateUtils
@@ -29,8 +33,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.launcher.app.R
+import com.launcher.app.data.prefs.BentoThemeStyle
 import com.launcher.app.system.AdaptivePalette
 import com.launcher.app.system.LauncherNotification
+import com.launcher.app.system.NotificationActionInfo
 import com.launcher.app.ui.LauncherFonts
 import com.launcher.app.ui.applyBorderlessRipple
 import com.launcher.app.ui.applySelectableRipple
@@ -43,6 +49,7 @@ class NotificationHubPaneView(
     private val fonts: LauncherFonts,
     private val onOpenNotificationAccess: () -> Unit,
     private val onOpenNotification: (LauncherNotification) -> Unit,
+    private val onTriggerNotificationAction: (NotificationActionInfo) -> Unit,
     private val onDismissNotification: (String) -> Unit,
     private val onSendInlineReply: (LauncherNotification, String) -> Unit,
     private val onRequestFilterRule: (LauncherNotification) -> Unit,
@@ -50,11 +57,12 @@ class NotificationHubPaneView(
     private val onOpenSettings: () -> Unit
 ) : LinearLayout(context) {
 
-    private var selectedTab = 0 // 0 = Inbox, 1 = Muted, 2 = Action Center
+    private var selectedTab = 0 // 0 = Inbox, 1 = Muted, 2 = Action Center (Bento Grid)
     private var isConnected = false
     private var inboxList: List<LauncherNotification> = emptyList()
     private var mutedList: List<LauncherNotification> = emptyList()
     private var palette: AdaptivePalette = AdaptivePalette.DefaultDark
+    private var bentoThemeStyle: BentoThemeStyle = BentoThemeStyle.SOLID_PASTEL
     private var fontScale: Float = 1.0f
     private var torchEnabled = false
 
@@ -78,12 +86,11 @@ class NotificationHubPaneView(
     private val adapter: NotificationAdapter
     private val actionCenterScroll: ScrollView
     private val actionCenterContainer: LinearLayout
-    private var torchStatusTv: TextView? = null
 
     init {
         orientation = VERTICAL
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        setPadding(context.dp(24), context.dp(18), context.dp(24), context.dp(14))
+        setPadding(context.dp(24), context.dp(18), context.dp(24), context.dp(34))
 
         // Option 1 Editorial Slash Header: "Inbox 3 / Muted 2 / Action"
         val headerRow = LinearLayout(context).apply {
@@ -203,7 +210,6 @@ class NotificationHubPaneView(
         }
         addView(headerDivider)
 
-        // Permission Needed block
         permissionBox = LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(0, context.dp(18), 0, context.dp(12))
@@ -291,29 +297,31 @@ class NotificationHubPaneView(
         touchHelper.attachToRecyclerView(recyclerView)
         addView(recyclerView)
 
-        // Tab 3: Boxless Action Center (Quick Settings)
+        // Tab 3: Asymmetric Bento Grid Action Center
         actionCenterContainer = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(0, context.dp(8), 0, context.dp(16))
+            setPadding(0, context.dp(12), 0, context.dp(16))
         }
         actionCenterScroll = ScrollView(context).apply {
             isVisible = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f)
             addView(actionCenterContainer)
         }
         addView(actionCenterScroll)
 
-        applyTheme(palette, fontScale)
+        applyTheme(palette, fontScale, bentoThemeStyle)
     }
 
     fun applySystemInsets(top: Int, bottom: Int) {
         setPadding(context.dp(24), top + context.dp(14), context.dp(24), bottom + context.dp(34))
     }
 
-    fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float) {
+    fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float, newBentoStyle: BentoThemeStyle) {
         palette = newPalette
         fontScale = newFontScale
+        bentoThemeStyle = newBentoStyle
 
         val slashColor = palette.onSurfaceSecondary.withAlpha(0.40f)
         slash1View.setTextColor(slashColor)
@@ -328,7 +336,7 @@ class NotificationHubPaneView(
         emptyText.setTextColor(palette.onSurfaceSecondary)
 
         updateTabVisuals()
-        rebuildActionCenter()
+        if (selectedTab == 2) rebuildActionCenterBento()
         adapter.notifyDataSetChanged()
     }
 
@@ -359,7 +367,7 @@ class NotificationHubPaneView(
             emptyText.isVisible = false
             recyclerView.isVisible = false
             actionCenterScroll.isVisible = true
-            rebuildActionCenter()
+            rebuildActionCenterBento()
             return
         }
         actionCenterScroll.isVisible = false
@@ -386,75 +394,219 @@ class NotificationHubPaneView(
         }
     }
 
-    private fun rebuildActionCenter() {
+    private fun styledBentoDrawable(pastelHex: String, activeBoost: Boolean = false): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = context.dp(18).toFloat()
+            when (bentoThemeStyle) {
+                BentoThemeStyle.SOLID_PASTEL -> {
+                    val c = Color.parseColor(pastelHex)
+                    setColor(if (activeBoost) c else c)
+                }
+                BentoThemeStyle.MONOCHROME -> {
+                    val base = if (palette.isDarkWallpaper) Color.parseColor("#1E2430") else Color.parseColor("#E2E8F0")
+                    setColor(if (activeBoost) palette.onSurfacePrimary else base)
+                }
+                BentoThemeStyle.TRANSLUCENT -> {
+                    val c = Color.parseColor(pastelHex)
+                    setColor(c.withAlpha(if (activeBoost) 0.30f else 0.16f))
+                    setStroke(context.dp(1), c.withAlpha(0.32f))
+                }
+            }
+        }
+    }
+
+    private fun tileInkPrimary(activeBoost: Boolean = false): Int = when (bentoThemeStyle) {
+        BentoThemeStyle.SOLID_PASTEL -> Color.parseColor("#0F172A")
+        BentoThemeStyle.MONOCHROME -> if (activeBoost) palette.solidSurfaceColor else palette.onSurfacePrimary
+        BentoThemeStyle.TRANSLUCENT -> palette.onSurfacePrimary
+    }
+
+    private fun tileInkSecondary(activeBoost: Boolean = false): Int = when (bentoThemeStyle) {
+        BentoThemeStyle.SOLID_PASTEL -> Color.parseColor("#1E293B")
+        BentoThemeStyle.MONOCHROME -> if (activeBoost) palette.solidSurfaceColor.withAlpha(0.8f) else palette.onSurfaceSecondary
+        BentoThemeStyle.TRANSLUCENT -> palette.onSurfaceSecondary
+    }
+
+    private fun makeActionTile(
+        title: String,
+        subtitle: String,
+        pastelHex: String,
+        weight: Float,
+        endMarginPx: Int,
+        activeBoost: Boolean = false,
+        onClick: () -> Unit
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(14))
+        background = styledBentoDrawable(pastelHex, activeBoost)
+        layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, weight).apply {
+            marginEnd = endMarginPx
+        }
+        setOnClickListener { onClick() }
+
+        addView(TextView(context).apply {
+            text = title
+            typeface = fonts.bold
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * fontScale)
+            setTextColor(tileInkPrimary(activeBoost))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        addView(TextView(context).apply {
+            text = subtitle
+            typeface = fonts.medium
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * fontScale)
+            setTextColor(tileInkSecondary(activeBoost))
+            setPadding(0, context.dp(3), 0, 0)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+    }
+
+    private fun rebuildActionCenterBento() {
         actionCenterContainer.removeAllViews()
+        val gap = context.dp(10)
+
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val ringerLabel = when (am?.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Senyap"
+            AudioManager.RINGER_MODE_VIBRATE -> "Getar"
+            else -> "Normal"
+        }
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val batteryPct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
 
-        val actions = listOf(
-            Triple("Senter (Flashlight)", if (torchEnabled) "Aktif — ketuk untuk matikan" else "Mati — ketuk untuk nyalakan") {
-                toggleTorch()
-            },
-            Triple("Internet & Wi-Fi", "Buka panel konektivitas sistem") {
-                openIntentSafe(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) {
-                    openIntentSafe(Intent(Settings.ACTION_WIFI_SETTINGS))
-                }
-            },
-            Triple("Volume & Suara", "Atur media, dering, dan alarm") {
-                openIntentSafe(Intent(Settings.Panel.ACTION_VOLUME)) {
-                    openIntentSafe(Intent(Settings.ACTION_SOUND_SETTINGS))
-                }
-            },
-            Triple("Bluetooth", "Perangkat terhubung & pairing") {
-                openIntentSafe(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-            },
-            Triple("Layar & Kecerahan", "Kecerahan, refresh rate, & tema") {
-                openIntentSafe(Intent(Settings.ACTION_DISPLAY_SETTINGS))
-            },
-            Triple(
-                "Baterai" + if (batteryPct >= 0) " ($batteryPct%)" else "",
-                "Penggunaan daya & hemat baterai"
-            ) {
-                openIntentSafe(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) {
-                    openIntentSafe(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
-                }
-            },
-            Triple("Pengaturan Launcher", "VIP, Custom Command, Backup JSON") {
-                onOpenSettings()
+        // Row 1: Flashlight Hero (1.45f) + Ringer Mode Cycle (1.0f), height 118dp
+        val row1 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(118)).apply {
+                bottomMargin = gap
             }
-        )
+        }
+        row1.addView(makeActionTile(
+            title = if (torchEnabled) "Senter · AKTIF" else "Senter",
+            subtitle = if (torchEnabled) "Ketuk untuk matikan" else "Ketuk untuk nyalakan",
+            pastelHex = "#E7BE73",
+            weight = 1.45f,
+            endMarginPx = gap,
+            activeBoost = torchEnabled
+        ) {
+            toggleTorch()
+            rebuildActionCenterBento()
+        })
+        row1.addView(makeActionTile(
+            title = ringerLabel,
+            subtitle = "Ganti mode suara",
+            pastelHex = "#C3A3EA",
+            weight = 1.0f,
+            endMarginPx = 0
+        ) {
+            cycleRingerMode()
+            rebuildActionCenterBento()
+        })
+        actionCenterContainer.addView(row1)
 
-        actions.forEachIndexed { idx, (title, subtitle, onClick) ->
-            val row = LinearLayout(context).apply {
-                orientation = VERTICAL
-                setPadding(0, context.dp(12), 0, context.dp(12))
-                applySelectableRipple()
-                setOnClickListener { onClick() }
+        // Row 2: Wi-Fi Panel (1.0f) + Volume Panel (1.35f), height 100dp
+        val row2 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(100)).apply {
+                bottomMargin = gap
             }
-            val titleTv = TextView(context).apply {
-                text = title
-                typeface = fonts.semiBold
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f * fontScale)
-                setTextColor(palette.onSurfacePrimary)
+        }
+        row2.addView(makeActionTile(
+            title = "Internet",
+            subtitle = "Wi-Fi & Data",
+            pastelHex = "#9FC3E8",
+            weight = 1.0f,
+            endMarginPx = gap
+        ) {
+            openIntentSafe(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) {
+                openIntentSafe(Intent(Settings.ACTION_WIFI_SETTINGS))
             }
-            val subTv = TextView(context).apply {
-                text = subtitle
-                typeface = fonts.regular
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * fontScale)
-                setTextColor(if (idx == 0 && torchEnabled) palette.accentColor else palette.onSurfaceSecondary)
-                setPadding(0, context.dp(2), 0, 0)
+        })
+        row2.addView(makeActionTile(
+            title = "Volume & Audio",
+            subtitle = "Media, dering, alarm",
+            pastelHex = "#7CD4A6",
+            weight = 1.35f,
+            endMarginPx = 0
+        ) {
+            openIntentSafe(Intent(Settings.Panel.ACTION_VOLUME)) {
+                openIntentSafe(Intent(Settings.ACTION_SOUND_SETTINGS))
             }
-            if (idx == 0) torchStatusTv = subTv
-            row.addView(titleTv)
-            row.addView(subTv)
-            actionCenterContainer.addView(row)
+        })
+        actionCenterContainer.addView(row2)
 
-            if (idx < actions.lastIndex) {
-                actionCenterContainer.addView(View(context).apply {
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1))
-                    setBackgroundColor(palette.hairlineColor)
-                })
+        // Row 3: Display & Brightness (1.4f) + Bluetooth (1.0f), height 96dp
+        val row3 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(96)).apply {
+                bottomMargin = gap
             }
+        }
+        row3.addView(makeActionTile(
+            title = "Kecerahan & Layar",
+            subtitle = "Atur cahaya & 120Hz",
+            pastelHex = "#85D4D0",
+            weight = 1.4f,
+            endMarginPx = gap
+        ) {
+            openIntentSafe(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+        })
+        row3.addView(makeActionTile(
+            title = "Bluetooth",
+            subtitle = "Perangkat",
+            pastelHex = "#E08986",
+            weight = 1.0f,
+            endMarginPx = 0
+        ) {
+            openIntentSafe(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        })
+        actionCenterContainer.addView(row3)
+
+        // Row 4: Timer/Alarm (1.0f) + Battery/Launcher Settings (1.35f), height 88dp
+        val row4 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, context.dp(88))
+        }
+        row4.addView(makeActionTile(
+            title = "Timer",
+            subtitle = "Alarm cepat",
+            pastelHex = "#E7BE73",
+            weight = 1.0f,
+            endMarginPx = gap
+        ) {
+            openIntentSafe(Intent(AlarmClock.ACTION_SHOW_TIMERS)) {
+                openIntentSafe(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+            }
+        })
+        row4.addView(makeActionTile(
+            title = "Baterai" + if (batteryPct >= 0) " $batteryPct%" else "",
+            subtitle = "Pengaturan daya",
+            pastelHex = "#9FC3E8",
+            weight = 1.35f,
+            endMarginPx = 0
+        ) {
+            openIntentSafe(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) {
+                openIntentSafe(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+            }
+        })
+        actionCenterContainer.addView(row4)
+    }
+
+    private fun cycleRingerMode() {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val next = when (am.ringerMode) {
+                AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
+                AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_NORMAL
+                else -> AudioManager.RINGER_MODE_NORMAL
+            }
+            am.ringerMode = next
+        } catch (_: Exception) {
+            openIntentSafe(Intent(Settings.Panel.ACTION_VOLUME))
         }
     }
 
@@ -466,11 +618,7 @@ class NotificationHubPaneView(
             } ?: return
             torchEnabled = !torchEnabled
             cm.setTorchMode(cameraId, torchEnabled)
-            torchStatusTv?.text = if (torchEnabled) "Aktif — ketuk untuk matikan" else "Mati — ketuk untuk nyalakan"
-            torchStatusTv?.setTextColor(if (torchEnabled) palette.accentColor else palette.onSurfaceSecondary)
-        } catch (_: Exception) {
-            // Safe fallback
-        }
+        } catch (_: Exception) {}
     }
 
     private fun openIntentSafe(intent: Intent, fallback: (() -> Unit)? = null) {
@@ -506,7 +654,7 @@ class NotificationHubPaneView(
             private val muteBtn: ImageButton
             private val titleTv: TextView
             private val bodyTv: TextView
-            private val replyToggleTv: TextView
+            private val actionsRow: LinearLayout
             private val replyBox: LinearLayout
             private val replyInput: EditText
             private val replySendBtn: ImageButton
@@ -531,7 +679,6 @@ class NotificationHubPaneView(
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
                 }
-                // Larger, comfortable 40dp one-handed touch target for mute button
                 muteBtn = ImageButton(root.context).apply {
                     setImageResource(R.drawable.ic_mute)
                     applyBorderlessRipple()
@@ -556,11 +703,13 @@ class NotificationHubPaneView(
                     ellipsize = TextUtils.TruncateAt.END
                     setPadding(0, root.context.dp(2), 0, 0)
                 }
-                replyToggleTv = TextView(root.context).apply {
-                    text = "Balas"
-                    typeface = fonts.medium
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    setPadding(0, root.context.dp(6), root.context.dp(12), root.context.dp(2))
+
+                // Full Notification Actions Row (Balas + all OS Notification.Actions)
+                actionsRow = LinearLayout(root.context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, root.context.dp(6), 0, 0)
+                    isVisible = false
                 }
 
                 replyBox = LinearLayout(root.context).apply {
@@ -597,7 +746,7 @@ class NotificationHubPaneView(
                 contentArea.addView(metaRow)
                 contentArea.addView(titleTv)
                 contentArea.addView(bodyTv)
-                contentArea.addView(replyToggleTv)
+                contentArea.addView(actionsRow)
                 contentArea.addView(replyBox)
 
                 divider = View(root.context).apply {
@@ -643,30 +792,39 @@ class NotificationHubPaneView(
                 }
                 muteBtn.setOnClickListener { onRequestFilterRule(item) }
 
-                val hasReply = item.replyAction != null
-                replyToggleTv.isVisible = hasReply
+                // Populate full notification action buttons (Balas + Tandai Dibaca / Arsipkan / dll.)
+                actionsRow.removeAllViews()
                 replyBox.isVisible = false
+                val hasReply = item.replyAction != null
+                val hasRegular = item.actions.isNotEmpty()
+                actionsRow.isVisible = hasReply || hasRegular
+
                 if (hasReply) {
-                    replyToggleTv.text = "Balas"
-                    replyToggleTv.setTextColor(palette.accentColor)
+                    val replyBtn = TextView(context).apply {
+                        text = item.replyAction?.actionTitle ?: "Balas"
+                        typeface = fonts.semiBold
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setTextColor(palette.accentColor)
+                        setPadding(0, context.dp(2), context.dp(16), context.dp(2))
+                        setOnClickListener {
+                            replyBox.isVisible = !replyBox.isVisible
+                            if (!replyBox.isVisible) replyInput.hideKeyboard()
+                        }
+                    }
+                    actionsRow.addView(replyBtn)
+
                     replyInput.hint = item.replyAction?.remoteInputLabel ?: "Tulis balasan..."
                     replyInput.setTextColor(palette.onSurfacePrimary)
                     replyInput.setHintTextColor(palette.onSurfaceSecondary.withAlpha(0.7f))
                     replySendBtn.setColorFilter(palette.accentColor)
                     replyUnderline.setBackgroundColor(palette.hairlineColor)
 
-                    replyToggleTv.setOnClickListener {
-                        replyBox.isVisible = !replyBox.isVisible
-                        replyToggleTv.text = if (replyBox.isVisible) "Tutup balasan" else "Balas"
-                        if (!replyBox.isVisible) replyInput.hideKeyboard()
-                    }
                     val doSend = {
                         val txt = replyInput.text.toString().trim()
                         if (txt.isNotEmpty()) {
                             onSendInlineReply(item, txt)
                             replyInput.setText("")
                             replyBox.isVisible = false
-                            replyToggleTv.text = "Balas"
                             replyInput.hideKeyboard()
                         }
                     }
@@ -677,6 +835,19 @@ class NotificationHubPaneView(
                             true
                         } else false
                     }
+                }
+
+                item.actions.forEach { action ->
+                    val actionTv = TextView(context).apply {
+                        text = action.title
+                        typeface = fonts.medium
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setTextColor(palette.onSurfaceSecondary)
+                        setPadding(0, context.dp(2), context.dp(16), context.dp(2))
+                        applySelectableRipple()
+                        setOnClickListener { onTriggerNotificationAction(action) }
+                    }
+                    actionsRow.addView(actionTv)
                 }
             }
         }

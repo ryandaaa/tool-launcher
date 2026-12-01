@@ -21,6 +21,13 @@ data class TerminalCommand(
     val isPinnedChip: Boolean = true
 )
 
+data class SystemSettingShortcut(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val keywords: List<String>
+)
+
 sealed interface MathResult {
     data class Success(val expression: String, val value: Double, val formatted: String) : MathResult
     data class Incomplete(val expression: String) : MathResult
@@ -29,6 +36,11 @@ sealed interface MathResult {
 
 sealed interface TerminalResult {
     data class CalculatorResult(val mathResult: MathResult) : TerminalResult
+    data class UnitConversionResult(
+        val expression: String,
+        val formattedResult: String,
+        val copyValue: String
+    ) : TerminalResult
     data class WebCommandAction(
         val command: TerminalCommand,
         val rawQuery: String,
@@ -42,6 +54,101 @@ sealed interface TerminalResult {
         val app: TerminalAppItem,
         val score: Int
     ) : TerminalResult
+    data class SystemSettingAction(
+        val setting: SystemSettingShortcut
+    ) : TerminalResult
+}
+
+object UnitConverter {
+    private val pattern = Regex("""^\s*([-+]?\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s+(?:to|ke|in)\s+([a-zA-Z]+)\s*$""", RegexOption.IGNORE_CASE)
+
+    private val lengthToMeters = mapOf(
+        "mm" to 0.001, "cm" to 0.01, "m" to 1.0, "km" to 1000.0,
+        "in" to 0.0254, "ft" to 0.3048, "yd" to 0.9144, "mi" to 1609.344
+    )
+
+    private val massToGrams = mapOf(
+        "mg" to 0.001, "g" to 1.0, "kg" to 1000.0, "oz" to 28.349523125, "lb" to 453.59237
+    )
+
+    private val dataToBytes = mapOf(
+        "b" to 1.0, "kb" to 1024.0, "mb" to 1024.0 * 1024.0,
+        "gb" to 1024.0 * 1024.0 * 1024.0, "tb" to 1024.0 * 1024.0 * 1024.0 * 1024.0
+    )
+
+    private val timeToSeconds = mapOf(
+        "s" to 1.0, "sec" to 1.0, "detik" to 1.0,
+        "min" to 60.0, "menit" to 60.0,
+        "h" to 3600.0, "hr" to 3600.0, "jam" to 3600.0,
+        "d" to 86400.0, "hari" to 86400.0
+    )
+
+    fun tryConvert(rawExpr: String): TerminalResult.UnitConversionResult? {
+        val match = pattern.matchEntire(rawExpr) ?: return null
+        val value = match.groupValues[1].toDoubleOrNull() ?: return null
+        val from = match.groupValues[2].lowercase()
+        val to = match.groupValues[3].lowercase()
+
+        val converted = convertTemperature(value, from, to)
+            ?: convertLinear(value, from, to, lengthToMeters)
+            ?: convertLinear(value, from, to, massToGrams)
+            ?: convertLinear(value, from, to, dataToBytes)
+            ?: convertLinear(value, from, to, timeToSeconds)
+            ?: return null
+
+        val formattedNum = MathEvaluator.formatNumber(converted)
+        return TerminalResult.UnitConversionResult(
+            expression = rawExpr.trim(),
+            formattedResult = "$formattedNum $to",
+            copyValue = formattedNum
+        )
+    }
+
+    private fun convertLinear(value: Double, from: String, to: String, table: Map<String, Double>): Double? {
+        val f = table[from] ?: return null
+        val t = table[to] ?: return null
+        return value * f / t
+    }
+
+    private fun convertTemperature(value: Double, from: String, to: String): Double? {
+        val valid = setOf("c", "f", "k")
+        if (from !in valid || to !in valid) return null
+        val celsius = when (from) {
+            "c" -> value
+            "f" -> (value - 32.0) * 5.0 / 9.0
+            "k" -> value - 273.15
+            else -> return null
+        }
+        return when (to) {
+            "c" -> celsius
+            "f" -> celsius * 9.0 / 5.0 + 32.0
+            "k" -> celsius + 273.15
+            else -> null
+        }
+    }
+}
+
+object SystemSettingsCatalog {
+    val ALL = listOf(
+        SystemSettingShortcut("wifi", "Wi-Fi & Internet", "Pengaturan jaringan dan Wi-Fi", listOf("wifi", "wi-fi", "internet", "jaringan", "data")),
+        SystemSettingShortcut("bluetooth", "Bluetooth", "Perangkat Bluetooth terhubung", listOf("bluetooth", "bt", "headset", "tws")),
+        SystemSettingShortcut("battery", "Baterai", "Penggunaan daya dan hemat baterai", listOf("baterai", "battery", "daya", "power")),
+        SystemSettingShortcut("display", "Layar & Kecerahan", "Kecerahan, refresh rate, tampilan", listOf("layar", "display", "kecerahan", "brightness", "hz")),
+        SystemSettingShortcut("sound", "Suara & Volume", "Volume media, dering, getar", listOf("suara", "sound", "volume", "audio", "dering")),
+        SystemSettingShortcut("storage", "Penyimpanan", "Kapasitas memori internal", listOf("penyimpanan", "storage", "memori")),
+        SystemSettingShortcut("apps", "Aplikasi", "Kelola aplikasi terinstal", listOf("aplikasi", "apps", "kelola app")),
+        SystemSettingShortcut("notifications", "Akses Notifikasi", "Izin Notification Listener", listOf("notifikasi", "notification", "akses notif")),
+        SystemSettingShortcut("home", "Default Home", "Pilih launcher utama Android", listOf("home", "launcher", "default")),
+        SystemSettingShortcut("location", "Lokasi / GPS", "Pengaturan lokasi perangkat", listOf("lokasi", "location", "gps"))
+    )
+
+    fun match(query: String): List<SystemSettingShortcut> {
+        val q = query.trim().lowercase()
+        if (q.length < 2) return emptyList()
+        return ALL.filter { item ->
+            item.title.lowercase().contains(q) || item.keywords.any { it.contains(q) || q.contains(it) }
+        }.take(3)
+    }
 }
 
 object TerminalParser {
@@ -63,15 +170,16 @@ object TerminalParser {
                 .map { TerminalResult.AppLaunchAction(it, it.launchCount) }
         }
 
-        // 1. Inline Calculator Mode: "= <expr>" or "=<expr>"
+        // 1. Inline Calculator OR Offline Unit Converter: "= <expr>"
         if (trimmedStart.startsWith("=")) {
             val expr = trimmedStart.substring(1).trim()
-            val result = if (expr.isEmpty()) {
-                MathResult.Incomplete("")
-            } else {
-                MathEvaluator.evaluate(expr)
+            if (expr.isEmpty()) {
+                return listOf(TerminalResult.CalculatorResult(MathResult.Incomplete("")))
             }
-            return listOf(TerminalResult.CalculatorResult(result))
+            UnitConverter.tryConvert(expr)?.let { conv ->
+                return listOf(conv)
+            }
+            return listOf(TerminalResult.CalculatorResult(MathEvaluator.evaluate(expr)))
         }
 
         // 2. App Info Mode: "! <app_name>"
@@ -116,11 +224,18 @@ object TerminalParser {
             }
         }
 
-        // 4. Default Mode: Fuzzy / Subsequence + Prefix App Search with launchCount boost
+        // 4. Universal Search Mode: Fuzzy App Ranking + System Settings Shortcuts
         val query = trimmedStart.trim()
-        return rankApps(query, apps)
+        val appResults = rankApps(query, apps)
             .take(maxAppResults)
             .map { (app, score) -> TerminalResult.AppLaunchAction(app, score) }
+        val settingResults = SystemSettingsCatalog.match(query)
+            .map { TerminalResult.SystemSettingAction(it) }
+
+        return buildList {
+            addAll(appResults)
+            addAll(settingResults)
+        }
     }
 
     fun encodeQuery(query: String): String {
@@ -143,7 +258,6 @@ object TerminalParser {
             if (matchScore <= 0) {
                 null
             } else {
-                // Boost by launchCount without letting frequency drown out exact/prefix matches
                 val usageBoost = minOf(app.launchCount * 5, 150)
                 app to (matchScore + usageBoost)
             }
@@ -159,19 +273,16 @@ object TerminalParser {
         if (target == query) return 1000
         if (target.startsWith(query)) return 800 - (target.length - query.length).coerceAtMost(100)
 
-        // Word-start prefix match (e.g., "music" in "YouTube Music")
         val words = target.split(' ', '-', '_', '.')
         if (words.any { it.startsWith(query) }) {
             return 650 - (target.length - query.length).coerceAtMost(100)
         }
 
-        // Contiguous substring match
         val subIndex = target.indexOf(query)
         if (subIndex >= 0) {
             return 500 - subIndex * 5
         }
 
-        // Acronym / initials match (e.g., "wa" -> "WhatsApp" or "ytm" -> "YouTube Music")
         var qIdx = 0
         var consecutive = 0
         var maxConsecutive = 0
@@ -223,13 +334,11 @@ object MathEvaluator {
         val tokens = tokenize(trimmed) ?: return MathResult.Error(expression, "Karakter tidak valid")
         if (tokens.isEmpty()) return MathResult.Incomplete(expression)
 
-        // Check for obvious trailing incomplete tokens
         val last = tokens.last()
         if (last is Token.Op || last is Token.LParen) {
             return MathResult.Incomplete(expression)
         }
 
-        // Check unmatched open parentheses
         val openCount = tokens.count { it is Token.LParen }
         val closeCount = tokens.count { it is Token.RParen }
         if (openCount > closeCount) {
@@ -307,10 +416,7 @@ object MathEvaluator {
                     tokens.add(Token.RParen)
                     i++
                 }
-                ch == ',' -> {
-                    // Allow comma as thousands separator only when surrounded by digits, else ignore
-                    i++
-                }
+                ch == ',' -> i++
                 else -> return null
             }
         }
@@ -323,7 +429,6 @@ object MathEvaluator {
         private var pos = 0
 
         fun hasMore(): Boolean = pos < tokens.size
-
         private fun peek(): Token? = tokens.getOrNull(pos)
         private fun consume(): Token = tokens[pos++]
 
