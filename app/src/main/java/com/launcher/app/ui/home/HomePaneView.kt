@@ -68,6 +68,18 @@ class HomePaneView(
     private var currentInboxByPkg: Map<String, List<LauncherNotification>> = emptyMap()
     private var lastRenderSignature: Int = 0
 
+    private val dateFormatter = SimpleDateFormat("EEEE · d MMM", Locale("id", "ID"))
+    private val vipHolders = ArrayList<VipRowHolder>(8)
+
+    private class VipRowHolder(
+        val row: LinearLayout,
+        val iconView: ImageView,
+        val labelTv: TextView,
+        val countTv: TextView,
+        val previewTv: TextView,
+        var boundIconKey: String = ""
+    )
+
     init {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
 
@@ -221,18 +233,6 @@ class HomePaneView(
             bottom + context.dp(34)
         )
     }
-
-    private val dateFormatter = SimpleDateFormat("EEEE · d MMM", Locale("id", "ID"))
-    private val vipHolders = ArrayList<VipRowHolder>(8)
-
-    private class VipRowHolder(
-        val row: LinearLayout,
-        val iconView: ImageView,
-        val labelTv: TextView,
-        val countTv: TextView,
-        val previewTv: TextView,
-        var boundIconKey: String = ""
-    )
 
     fun refreshDate() {
         dateView.text = dateFormatter.format(Date()).uppercase()

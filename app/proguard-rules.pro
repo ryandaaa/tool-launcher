@@ -1,7 +1,6 @@
 # Tool Launcher v3.1.0 — Aggressive R8 Full-Mode Rules (C/Rust-grade release stripping)
 
 -allowaccessmodification
--repackageclasses 'o'
 -optimizationpasses 5
 
 # Strip all android.util.Log calls in release builds

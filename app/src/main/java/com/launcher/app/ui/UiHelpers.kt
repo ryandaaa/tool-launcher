@@ -30,13 +30,13 @@ fun Context.dp(value: Int): Int = dp(value.toFloat())
 fun View.applyBorderlessRipple() {
     val outValue = TypedValue()
     context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, outValue, true)
-    setBackgroundResource(outValue.resourceId)
+    if (outValue.resourceId != 0) setBackgroundResource(outValue.resourceId)
 }
 
 fun View.applySelectableRipple() {
     val outValue = TypedValue()
     context.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
-    setBackgroundResource(outValue.resourceId)
+    if (outValue.resourceId != 0) setBackgroundResource(outValue.resourceId)
 }
 
 @ColorInt

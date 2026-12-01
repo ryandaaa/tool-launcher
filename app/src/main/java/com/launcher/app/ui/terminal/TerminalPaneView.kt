@@ -123,6 +123,8 @@ class TerminalPaneView(
     private var lastCalcIcon: ImageView? = null
     private val topAppIcons = mutableListOf<ImageView>()
 
+    private var hasAppliedTheme = false
+
     init {
         orientation = VERTICAL
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -586,8 +588,6 @@ class TerminalPaneView(
         val shift = (imeBottomPx - navBarBottomPx - context.dp(26)).coerceAtLeast(0).toFloat()
         chipsRecycler.translationY = -shift
     }
-
-    private var hasAppliedTheme = false
 
     fun applyTheme(newPalette: AdaptivePalette, newFontScale: Float, newBentoStyle: BentoThemeStyle) {
         if (hasAppliedTheme && palette == newPalette && fontScale == newFontScale && bentoThemeStyle == newBentoStyle) return

@@ -12,8 +12,8 @@ android {
         applicationId = "com.launcher.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "3.1.0"
+        versionCode = 11
+        versionName = "3.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["showLauncherIcon"] = project.findProperty("showLauncherIcon")?.toString() ?: "true"
